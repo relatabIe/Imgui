@@ -2634,6 +2634,7 @@ end
 
 function Library:Unload()
     self.Unloaded = true
+    if self.YTMusic and self.YTMusic.destroy then pcall(self.YTMusic.destroy) end
     for _, c in ipairs(Connections) do c:Disconnect() end
     table.clear(Renderers)
     ScreenGui:Destroy()
@@ -2668,5 +2669,1970 @@ Library.Util = {
     units = units, toGui = toGui,
 }
 
-return Library
+-- ytmusic
+do
+	local SoundService = game:GetService("SoundService")
+	
+	local YM = {
+		authFile = "Fruitgeraeroyams/ytmusic_browser.json",
+		cacheDir = "Fruitgeraeroyams/ytm_cache",
+		origin = "https://music.youtube.com",
+		clientVersion = "1.20241118.01.00",
+		headers = nil,
+		visitorData = nil,
+		baseJs = nil,
+		sigTs = nil,
+		searchQuery = "",
+		searchResults = {},
+		selectedResult = nil,
+		queue = {},
+		queueIndex = 0,
+		decodedSpectrum = {},
+		selectedQueueIdx = 0,
+		browseTarget = "",
+		browseResults = {},
+		selectedBrowse = nil,
+		newPlaylistName = "",
+		authInput = "",
+		currentTrack = nil,
+		isPlaying = false,
+		isPaused = false,
+		sound = nil,
+		hud = nil,
+		lyricsGui = nil,
+		conns = {},
+	}
+	Library.YTMusic = YM
+	YM.Settings = { Volume = 80, Country = "US", SearchFilter = "Songs", LoopMode = "Off", Shuffle = false, AutoRadio = true, ProxyUrl = "", Mute = false }
+	YM.listeners = {}
+	function YM.onChange(fn) table.insert(YM.listeners, fn) end
+	local function emitChange(kind) for _, fn in ipairs(YM.listeners) do task.spawn(fn, kind) end end
 
+	local uiState = {
+		statusText = "idle",
+		selectedResultIdx = 0,
+		thumbCache = {},
+		visBars = {},
+		visSens = 1.4,
+		bindingMute = false,
+		refreshUI = function() end,
+		refreshQueue = function() end,
+		refreshResults = function() end,
+		setLyricsText = function() end,
+	}
+	local resolveThumbAsset
+
+	local function sha1Hex(msg)
+		local band, bor, bxor, bnot = bit32.band, bit32.bor, bit32.bxor, bit32.bnot
+		local lrot, rshift = bit32.lrotate, bit32.rshift
+		local len = #msg
+		local bytes = {string.byte(msg, 1, len)}
+		bytes[len + 1] = 0x80
+		local paddedLen = len + 1
+		while (paddedLen % 64) ~= 56 do
+			paddedLen = paddedLen + 1
+			bytes[paddedLen] = 0
+		end
+		local bitLen = len * 8
+		local hi = math.floor(bitLen / 4294967296)
+		local lo = bitLen % 4294967296
+		for i = 24, 0, -8 do
+			paddedLen = paddedLen + 1
+			bytes[paddedLen] = band(rshift(hi, i), 0xFF)
+		end
+		for i = 24, 0, -8 do
+			paddedLen = paddedLen + 1
+			bytes[paddedLen] = band(rshift(lo, i), 0xFF)
+		end
+		local h0, h1, h2, h3, h4 = 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0
+		local w = {}
+		for chunk = 1, paddedLen, 64 do
+			for i = 0, 15 do
+				local j = chunk + i * 4
+				w[i] = bor(
+					bit32.lshift(bytes[j], 24),
+					bit32.lshift(bytes[j + 1], 16),
+					bit32.lshift(bytes[j + 2], 8),
+					bytes[j + 3]
+				)
+			end
+			for i = 16, 79 do
+				w[i] = lrot(bxor(w[i - 3], w[i - 8], w[i - 14], w[i - 16]), 1)
+			end
+			local a, b, c, d, e = h0, h1, h2, h3, h4
+			for i = 0, 79 do
+				local f, k
+				if i < 20 then
+					f = bor(band(b, c), band(bnot(b), d))
+					k = 0x5A827999
+				elseif i < 40 then
+					f = bxor(b, c, d)
+					k = 0x6ED9EBA1
+				elseif i < 60 then
+					f = bor(band(b, c), band(b, d), band(c, d))
+					k = 0x8F1BBCDC
+				else
+					f = bxor(b, c, d)
+					k = 0xCA62C1D6
+				end
+				local temp = (lrot(a, 5) + f + e + k + w[i]) % 4294967296
+				e = d
+				d = c
+				c = lrot(b, 30)
+				b = a
+				a = temp
+			end
+			h0 = (h0 + a) % 4294967296
+			h1 = (h1 + b) % 4294967296
+			h2 = (h2 + c) % 4294967296
+			h3 = (h3 + d) % 4294967296
+			h4 = (h4 + e) % 4294967296
+		end
+		return string.format("%08x%08x%08x%08x%08x", h0, h1, h2, h3, h4)
+	end
+
+	local function getHttpFunc()
+		return request or http_request or (syn and syn.request) or (http and http.request)
+	end
+
+	local function ymHttp(opts)
+		local reqFn = getHttpFunc()
+		if not reqFn then
+			return nil, "Executor HTTP request() unavailable"
+		end
+		local ok, res = pcall(reqFn, opts)
+		if not ok or type(res) ~= "table" then
+			return nil, tostring(res or "Request failed")
+		end
+		local code = tonumber(res.StatusCode or res.status_code or 0) or 0
+		if code >= 400 or code == 0 then
+			return nil, "HTTP " .. tostring(code)
+		end
+		return res.Body or res.body or "", nil
+	end
+
+	local function sapisidFromCookie(cookie)
+		if type(cookie) ~= "string" then return nil end
+		return cookie:match("__Secure%-3PAPISID=([^;%s]+)") or cookie:match("SAPISID=([^;%s]+)")
+	end
+
+	local function getAuthHeader(cookie, origin)
+		local sapisid = sapisidFromCookie(cookie)
+		if not sapisid then return nil end
+		local ts = tostring(os.time())
+		local digest = sha1Hex(ts .. " " .. sapisid .. " " .. (origin or YM.origin))
+		return "SAPISIDHASH " .. ts .. "_" .. digest
+	end
+
+	function YM.parseAuthInput(raw)
+		if type(raw) ~= "string" or raw:match("^%s*$") then
+			return nil, "Empty auth input"
+		end
+		local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+		local parsed = {}
+		if ok and type(decoded) == "table" then
+			for k, v in pairs(decoded) do
+				parsed[tostring(k):lower()] = tostring(v)
+			end
+		else
+			for line in raw:gmatch("[^\r\n]+") do
+				local k, v = line:match("^%s*([^:%s]+)%s*:%s*(.+)%s*$")
+				if k and v then
+					parsed[k:lower()] = v
+				end
+			end
+		end
+		if not parsed["cookie"] then
+			return nil, "Missing Cookie header"
+		end
+		return {
+			Cookie = parsed["cookie"],
+			Authorization = parsed["authorization"],
+			["X-Goog-AuthUser"] = parsed["x-goog-authuser"] or "0",
+			["x-origin"] = parsed["x-origin"] or parsed["origin"] or YM.origin,
+		}, nil
+	end
+
+	function YM.loadAuth()
+		if not (isfile and readfile and isfile(YM.authFile)) then return false end
+		local ok, data = pcall(function() return HttpService:JSONDecode(readfile(YM.authFile)) end)
+		if ok and type(data) == "table" and data.Cookie then
+			YM.headers = data
+			return true
+		end
+		return false
+	end
+
+	function YM.setupBrowser(raw)
+		local auth, err = YM.parseAuthInput(raw)
+		if not auth then
+			return false, err
+		end
+		YM.headers = auth
+		if writefile then
+			pcall(function()
+				if makefolder and not isfolder("Fruitgeraeroyams") then makefolder("Fruitgeraeroyams") end
+				writefile(YM.authFile, HttpService:JSONEncode(auth))
+			end)
+		end
+		return true, nil
+	end
+
+	function YM.clearAuth()
+		YM.headers = nil
+		if delfile and isfile and isfile(YM.authFile) then
+			pcall(delfile, YM.authFile)
+		end
+	end
+
+	function YM.isAuthenticated()
+		return type(YM.headers) == "table" and type(YM.headers.Cookie) == "string" and YM.headers.Cookie ~= ""
+	end
+
+	local function ymCall(endpoint, body, requireAuth)
+		if requireAuth and not YM.isAuthenticated() then
+			return nil, "Provide browser authentication first"
+		end
+		local payload = type(body) == "table" and body or {}
+		payload.context = payload.context or {
+			client = {
+				clientName = "WEB_REMIX",
+				clientVersion = YM.clientVersion,
+				hl = "en",
+				gl = YM.Settings.Country or "US",
+				visitorData = YM.visitorData,
+			},
+			user = { lockedSafetyMode = false },
+		}
+		local hdrs = {
+			["Content-Type"] = "application/json",
+			["Accept"] = "*/*",
+			["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+			["Origin"] = YM.origin,
+			["Referer"] = YM.origin .. "/",
+			["X-YouTube-Client-Name"] = "67",
+			["X-YouTube-Client-Version"] = YM.clientVersion,
+		}
+		if YM.isAuthenticated() then
+			hdrs["Cookie"] = YM.headers.Cookie
+			hdrs["X-Goog-AuthUser"] = YM.headers["X-Goog-AuthUser"] or "0"
+			hdrs["x-origin"] = YM.headers["x-origin"] or YM.origin
+			local authHdr = getAuthHeader(YM.headers.Cookie, hdrs["x-origin"]) or YM.headers.Authorization
+			if authHdr then
+				hdrs["Authorization"] = authHdr
+			end
+		end
+		local rawBody, err = ymHttp({
+			Url = YM.origin .. "/youtubei/v1/" .. endpoint .. "?prettyPrint=false",
+			Method = "POST",
+			Headers = hdrs,
+			Body = HttpService:JSONEncode(payload),
+		})
+		if not rawBody then return nil, err end
+		local ok, data = pcall(function() return HttpService:JSONDecode(rawBody) end)
+		if not ok or type(data) ~= "table" then
+			return nil, "Failed to decode InnerTube JSON"
+		end
+		if data.error then
+			return nil, tostring(data.error.message or "InnerTube error")
+		end
+		if type(data.responseContext) == "table" and type(data.responseContext.visitorData) == "string" and data.responseContext.visitorData ~= "" then
+			YM.visitorData = data.responseContext.visitorData
+		end
+		return data, nil
+	end
+
+	local function runsText(runs)
+		if type(runs) ~= "table" then return "" end
+		local parts = {}
+		for _, r in ipairs(runs) do
+			if type(r) == "table" and r.text then
+				table.insert(parts, tostring(r.text))
+			end
+		end
+		return table.concat(parts, "")
+	end
+
+	local function collectKey(tbl, targetKey, out, depth)
+		depth = depth or 0
+		if type(tbl) ~= "table" or depth > 18 then return end
+		if tbl[targetKey] ~= nil then
+			table.insert(out, tbl[targetKey])
+		end
+		for _, v in pairs(tbl) do
+			if type(v) == "table" then
+				collectKey(v, targetKey, out, depth + 1)
+			end
+		end
+	end
+
+	local function parseMRLIR(item)
+		if type(item) ~= "table" then return nil end
+		local cols = item.flexColumns
+		if type(cols) ~= "table" then return nil end
+		local title = ""
+		if cols[1] and cols[1].musicResponsiveListItemFlexColumnRenderer and cols[1].musicResponsiveListItemFlexColumnRenderer.text then
+			title = runsText(cols[1].musicResponsiveListItemFlexColumnRenderer.text.runs)
+		end
+		local sub = ""
+		if cols[2] and cols[2].musicResponsiveListItemFlexColumnRenderer and cols[2].musicResponsiveListItemFlexColumnRenderer.text then
+			sub = runsText(cols[2].musicResponsiveListItemFlexColumnRenderer.text.runs)
+		end
+		local videoId = item.playlistItemData and item.playlistItemData.videoId
+		local browseId = item.navigationEndpoint and item.navigationEndpoint.browseEndpoint and item.navigationEndpoint.browseEndpoint.browseId
+		if not videoId and item.overlay then
+			local ov = item.overlay.musicItemThumbnailOverlayRenderer
+			local pe = ov and ov.content and ov.content.musicPlayButtonRenderer and ov.content.musicPlayButtonRenderer.playNavigationEndpoint
+			videoId = pe and pe.watchEndpoint and pe.watchEndpoint.videoId
+		end
+		if not videoId and cols[1] then
+			local r1 = cols[1].musicResponsiveListItemFlexColumnRenderer
+			local runs = r1 and r1.text and r1.text.runs
+			local ep = runs and runs[1] and runs[1].navigationEndpoint
+			videoId = ep and ep.watchEndpoint and ep.watchEndpoint.videoId
+			if not browseId then
+				browseId = ep and ep.browseEndpoint and ep.browseEndpoint.browseId
+			end
+		end
+		local duration = ""
+		if item.fixedColumns and item.fixedColumns[1] and item.fixedColumns[1].musicResponsiveListItemFixedColumnRenderer then
+			local fc = item.fixedColumns[1].musicResponsiveListItemFixedColumnRenderer
+			if fc.text and fc.text.runs then duration = runsText(fc.text.runs) end
+		end
+		local thumbs = item.thumbnail and item.thumbnail.musicThumbnailRenderer and item.thumbnail.musicThumbnailRenderer.thumbnail and item.thumbnail.musicThumbnailRenderer.thumbnail.thumbnails
+		local thumbUrl = type(thumbs) == "table" and thumbs[#thumbs] and thumbs[#thumbs].url or nil
+		local artist = sub:match("^([^•]+)") or sub
+		artist = artist:gsub("^%s+", ""):gsub("%s+$", "")
+		if title == "" and not videoId and not browseId then return nil end
+		return {
+			title = title ~= "" and title or "Unknown",
+			artist = artist ~= "" and artist or "YouTube Music",
+			subtitle = sub,
+			duration = duration,
+			videoId = videoId,
+			browseId = browseId,
+			thumbUrl = thumbUrl,
+			setVideoId = item.playlistItemData and item.playlistItemData.playlistSetVideoId,
+		}
+	end
+
+	local function parseTwoRow(item)
+		if type(item) ~= "table" then return nil end
+		local title = item.title and runsText(item.title.runs) or ""
+		local sub = item.subtitle and runsText(item.subtitle.runs) or ""
+		local nav = item.navigationEndpoint or {}
+		local videoId = nav.watchEndpoint and nav.watchEndpoint.videoId
+		local playlistId = nav.watchPlaylistEndpoint and nav.watchPlaylistEndpoint.playlistId
+		local browseId = nav.browseEndpoint and nav.browseEndpoint.browseId
+		if title == "" then return nil end
+		return {
+			title = title,
+			artist = sub ~= "" and sub or "YouTube Music",
+			subtitle = sub,
+			duration = "",
+			videoId = videoId,
+			browseId = browseId or (playlistId and ("VL" .. playlistId)),
+		}
+	end
+
+	local SEARCH_PARAMS = {
+		All = nil,
+		Songs = "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D",
+		Videos = "EgWKAQIQAWoKEAMQBBAJEAoQBQ%3D%3D",
+		Albums = "EgWKAQIYAWoKEAMQBBAJEAoQBQ%3D%3D",
+		Artists = "EgWKAQIgAWoKEAMQBBAJEAoQBQ%3D%3D",
+		Playlists = "EgWKAQIoAWoKEAMQBBAJEAoQBQ%3D%3D",
+	}
+
+	function YM.search(query, filter)
+		if type(query) ~= "string" or query:match("^%s*$") then
+			return nil, "Enter a search query"
+		end
+		local body = { query = query }
+		local p = SEARCH_PARAMS[filter or YM.Settings.SearchFilter or "Songs"]
+		if p then body.params = p end
+		local data, err = ymCall("search", body, false)
+		if not data then return nil, err end
+		local rawItems, results = {}, {}
+		collectKey(data, "musicResponsiveListItemRenderer", rawItems)
+		for _, item in ipairs(rawItems) do
+			local parsed = parseMRLIR(item)
+			if parsed then table.insert(results, parsed) end
+			if #results >= 25 then break end
+		end
+		return results, nil
+	end
+
+	function YM.get_search_suggestions(query)
+		if type(query) ~= "string" or query:match("^%s*$") then return {}, nil end
+		local data, err = ymCall("music/get_search_suggestions", { input = query }, false)
+		if not data then return nil, err end
+		local raw, out = {}, {}
+		collectKey(data, "searchSuggestionRenderer", raw)
+		for _, r in ipairs(raw) do
+			if r.suggestion and r.suggestion.runs then
+				table.insert(out, runsText(r.suggestion.runs))
+			end
+		end
+		return out, nil
+	end
+
+	function YM.get_watch_playlist(videoId, playlistId)
+		if not videoId and not playlistId then return nil, "Missing videoId or playlistId" end
+		local body = { enablePersistentPlaylistPanel = true, isAudioOnly = true }
+		if videoId then body.videoId = videoId end
+		if playlistId then
+			body.playlistId = playlistId
+		elseif videoId then
+			body.playlistId = "RDAMVM" .. videoId
+		end
+		local data, err = ymCall("next", body, false)
+		if not data then return nil, err end
+		local tracks, rawItems = {}, {}
+		collectKey(data, "playlistPanelVideoRenderer", rawItems)
+		for _, r in ipairs(rawItems) do
+			local title = r.title and runsText(r.title.runs) or "Unknown"
+			local artist = r.shortBylineText and runsText(r.shortBylineText.runs) or "YouTube Music"
+			local dur = r.lengthText and runsText(r.lengthText.runs) or ""
+			if r.videoId then
+				table.insert(tracks, {
+					title = title,
+					artist = artist:match("^([^•]+)") or artist,
+					duration = dur,
+					videoId = r.videoId,
+				})
+			end
+		end
+		local tabs, lyricsBrowseId = {}, nil
+		collectKey(data, "tabRenderer", tabs)
+		for _, t in ipairs(tabs) do
+			local ep = t.endpoint and t.endpoint.browseEndpoint
+			local cfg = ep and ep.browseEndpointContextSupportedConfigs and ep.browseEndpointContextSupportedConfigs.browseEndpointContextMusicConfig
+			if cfg and cfg.pageType == "MUSIC_PAGE_TYPE_TRACK_LYRICS" then
+				lyricsBrowseId = ep.browseId
+				break
+			end
+		end
+		return { tracks = tracks, lyricsBrowseId = lyricsBrowseId }, nil
+	end
+
+	function YM.get_lyrics(videoId)
+		local wp, err = YM.get_watch_playlist(videoId)
+		if not wp then return nil, err end
+		if not wp.lyricsBrowseId then return nil, "Lyrics unavailable for this track" end
+		local data, bErr = ymCall("browse", {
+			browseId = wp.lyricsBrowseId,
+			context = {
+				client = {
+					clientName = "ANDROID_MUSIC",
+					clientVersion = "6.42.52",
+					androidSdkVersion = 33,
+					hl = "en",
+					gl = YM.Settings.Country or "US",
+				},
+				user = { lockedSafetyMode = false },
+			},
+		}, false)
+		if data then
+			local timed = {}
+			collectKey(data, "timedLyricsData", timed)
+			if type(timed[1]) == "table" and #timed[1] > 0 then
+				local lines = {}
+				local hasTs = true
+				for _, entry in ipairs(timed[1]) do
+					if type(entry) == "table" and entry.lyricLine then
+						local cue = entry.cueRange
+						if not (cue and cue.startTimeMilliseconds) then hasTs = false end
+						table.insert(lines, {
+							text = tostring(entry.lyricLine),
+							startMs = cue and tonumber(cue.startTimeMilliseconds) or 0,
+							endMs = cue and tonumber(cue.endTimeMilliseconds) or 0,
+						})
+					end
+				end
+				local srcTbl = {}
+				collectKey(data, "sourceMessage", srcTbl)
+				local src = tostring(srcTbl[1] or "YouTube Music"):gsub("^Source:%s*", "")
+				if #lines > 0 then
+					return { lines = lines, source = src, hasTimestamps = hasTs }, nil
+				end
+			end
+		end
+		local webData, wErr = ymCall("browse", { browseId = wp.lyricsBrowseId }, false)
+		if not webData then return nil, wErr or bErr end
+		local shelves = {}
+		collectKey(webData, "musicDescriptionShelfRenderer", shelves)
+		if shelves[1] then
+			local lyr = shelves[1].description and runsText(shelves[1].description.runs) or ""
+			local src = (shelves[1].footer and runsText(shelves[1].footer.runs) or ""):gsub("^Source:%s*", "")
+			if lyr ~= "" then
+				local lines = {}
+				for ln in (lyr .. "\n"):gmatch("([^\n]*)\n") do
+					table.insert(lines, { text = ln, startMs = 0, endMs = 0 })
+				end
+				return { lines = lines, lyrics = lyr, source = src, hasTimestamps = false }, nil
+			end
+		end
+		return nil, "No lyrics found"
+	end
+
+	function YM.browse(browseId)
+		if type(browseId) ~= "string" or browseId == "" then return nil, "Missing browseId" end
+		local data, err = ymCall("browse", { browseId = browseId }, false)
+		if not data then return nil, err end
+		local results, rawM, rawT = {}, {}, {}
+		collectKey(data, "musicResponsiveListItemRenderer", rawM)
+		for _, item in ipairs(rawM) do
+			local parsed = parseMRLIR(item)
+			if parsed then table.insert(results, parsed) end
+			if #results >= 35 then break end
+		end
+		if #results == 0 then
+			collectKey(data, "musicTwoRowItemRenderer", rawT)
+			for _, item in ipairs(rawT) do
+				local parsed = parseTwoRow(item)
+				if parsed then table.insert(results, parsed) end
+				if #results >= 35 then break end
+			end
+		end
+		return results, nil
+	end
+
+	function YM.get_playlist(playlistId)
+		local id = tostring(playlistId or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		if id == "" then return nil, "Enter a playlist ID" end
+		if not id:match("^VL") then id = "VL" .. id end
+		return YM.browse(id)
+	end
+
+	function YM.get_charts()
+		return YM.browse("FEmusic_charts")
+	end
+
+	function YM.get_home()
+		return YM.browse("FEmusic_home")
+	end
+
+	function YM.get_liked_songs()
+		local data, err = ymCall("browse", { browseId = "FEmusic_liked_videos" }, true)
+		if not data then return nil, err end
+		local results, rawM = {}, {}
+		collectKey(data, "musicResponsiveListItemRenderer", rawM)
+		for _, item in ipairs(rawM) do
+			local parsed = parseMRLIR(item)
+			if parsed then table.insert(results, parsed) end
+			if #results >= 35 then break end
+		end
+		return results, nil
+	end
+
+	function YM.get_library_playlists()
+		local data, err = ymCall("browse", { browseId = "FEmusic_liked_playlists" }, true)
+		if not data then return nil, err end
+		local results, rawT = {}, {}
+		collectKey(data, "musicTwoRowItemRenderer", rawT)
+		for _, item in ipairs(rawT) do
+			local parsed = parseTwoRow(item)
+			if parsed then table.insert(results, parsed) end
+		end
+		return results, nil
+	end
+
+	function YM.get_history()
+		local data, err = ymCall("browse", { browseId = "FEmusic_history" }, true)
+		if not data then return nil, err end
+		local results, rawM = {}, {}
+		collectKey(data, "musicResponsiveListItemRenderer", rawM)
+		for _, item in ipairs(rawM) do
+			local parsed = parseMRLIR(item)
+			if parsed then table.insert(results, parsed) end
+			if #results >= 35 then break end
+		end
+		return results, nil
+	end
+
+	function YM.create_playlist(title, description)
+		if type(title) ~= "string" or title == "" then return nil, "Enter a playlist title" end
+		local data, err = ymCall("playlist/create", {
+			title = title,
+			description = description or "",
+			privacyStatus = "PRIVATE",
+		}, true)
+		if not data then return nil, err end
+		return data.playlistId, nil
+	end
+
+	function YM.rate_song(videoId, rating)
+		if not videoId then return nil, "No track selected" end
+		local ep = rating == "LIKE" and "like/like" or (rating == "DISLIKE" and "like/dislike" or "like/removelike")
+		return ymCall(ep, { target = { videoId = videoId } }, true)
+	end
+
+	local function trackLabel(t)
+		if not t then return "None" end
+		local lbl = string.format("%s - %s", tostring(t.title or "?"), tostring(t.artist or "?"))
+		if t.duration and t.duration ~= "" then lbl = lbl .. " [" .. t.duration .. "]" end
+		return lbl
+	end
+
+	local function ensureSound()
+		if YM.sound and YM.sound.Parent then return YM.sound end
+		local s = Instance.new("Sound")
+		s.Name = "FruitgeraeroyamsYTMusicSound"
+		s.Volume = (YM.Settings.Volume or 80) / 100
+		s.Looped = YM.Settings.LoopMode == "Track"
+		s.Parent = SoundService
+		table.insert(YM.conns, s.Ended:Connect(function()
+			if not Library.Unloaded and YM.isPlaying and YM.Settings.LoopMode ~= "Track" then
+				task.spawn(YM.nextTrack)
+			end
+		end))
+		YM.sound = s
+		return s
+	end
+
+	local function resolveAudioAsset(track)
+		if not track then return nil, "No track" end
+		if track.assetId and tostring(track.assetId) ~= "" then
+			return tostring(track.assetId), nil
+		end
+		local vid = track.videoId
+		if not vid or vid == "" then return nil, "No videoId" end
+		if not (getcustomasset and writefile and isfile) then
+			return nil, "Executor missing getcustomasset/writefile"
+		end
+		for _, ext in ipairs({".mp3", ".m4a", ".ogg", ".webm"}) do
+			local cachePath = YM.cacheDir .. "/" .. vid .. ext
+			if isfile(cachePath) then
+				local ok, asset = pcall(getcustomasset, cachePath)
+				if ok and asset then return asset, nil end
+			end
+		end
+		local proxy = tostring(YM.Settings.ProxyUrl or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		if proxy == "" then
+			proxy = "http://127.0.0.1:8765/audio?id={id}"
+		end
+		local bytes, dlErr
+		if proxy:find("{id}", 1, true) then
+			bytes, dlErr = ymHttp({ Url = proxy:gsub("{id}", vid), Method = "GET" })
+		elseif proxy:find("cobalt", 1, true) or proxy:find(":9000", 1, true) then
+			local resBody, pErr = ymHttp({
+				Url = proxy,
+				Method = "POST",
+				Headers = { ["Content-Type"] = "application/json", ["Accept"] = "application/json" },
+				Body = HttpService:JSONEncode({
+					url = "https://music.youtube.com/watch?v=" .. vid,
+					downloadMode = "audio",
+					audioFormat = "mp3",
+				}),
+			})
+			if resBody then
+				local ok, j = pcall(function() return HttpService:JSONDecode(resBody) end)
+				if ok and type(j) == "table" and j.url then
+					bytes, dlErr = ymHttp({ Url = j.url, Method = "GET" })
+				else
+					dlErr = "Invalid Cobalt response"
+				end
+			else
+				dlErr = pErr
+			end
+		else
+			local sep = proxy:find("?", 1, true) and "&" or "?"
+			bytes, dlErr = ymHttp({ Url = proxy .. sep .. "id=" .. vid, Method = "GET" })
+		end
+		if not bytes or #bytes < 256 then
+			return nil, dlErr or "Failed to fetch audio bytes"
+		end
+		local cachePath = YM.cacheDir .. "/" .. vid .. ".mp3"
+		pcall(function()
+			if makefolder then
+				if not isfolder("Fruitgeraeroyams") then makefolder("Fruitgeraeroyams") end
+				if not isfolder(YM.cacheDir) then makefolder(YM.cacheDir) end
+			end
+			writefile(cachePath, bytes)
+		end)
+		local ok, asset = pcall(getcustomasset, cachePath)
+		if ok and asset then return asset, nil end
+		return nil, "getcustomasset failed"
+	end
+
+	local CHROME_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	local VISIONOS_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+
+	local decodeM4AToWav
+	do
+		local SF_HUFF_STR = "18:3ffe8;18:3ffe6;18:3ffe7;18:3ffe5;19:7fff5;19:7fff1;19:7ffed;19:7fff6;19:7ffee;19:7ffef;19:7fff0;19:7fffc;19:7fffd;19:7ffff;19:7fffe;19:7fff7;19:7fff8;19:7fffb;19:7fff9;18:3ffe4;19:7fffa;18:3ffe3;17:1ffef;17:1fff0;16:fff5;17:1ffee;16:fff2;16:fff3;16:fff4;16:fff1;15:7ff6;15:7ff7;14:3ff9;14:3ff5;14:3ff7;14:3ff3;14:3ff6;14:3ff2;13:1ff7;13:1ff5;12:ff9;12:ff7;12:ff6;11:7f9;12:ff4;11:7f8;10:3f9;10:3f7;10:3f5;9:1f8;9:1f7;8:fa;8:f8;8:f6;7:79;6:3a;6:38;5:1a;4:b;3:4;1:0;4:a;4:c;5:1b;6:39;6:3b;7:78;7:7a;8:f7;8:f9;9:1f6;9:1f9;10:3f4;10:3f6;10:3f8;11:7f5;11:7f4;11:7f6;11:7f7;12:ff5;12:ff8;13:1ff4;13:1ff6;13:1ff8;14:3ff8;14:3ff4;16:fff0;15:7ff4;16:fff6;15:7ff5;18:3ffe2;19:7ffd9;19:7ffda;19:7ffdb;19:7ffdc;19:7ffdd;19:7ffde;19:7ffd8;19:7ffd2;19:7ffd3;19:7ffd4;19:7ffd5;19:7ffd6;19:7fff2;19:7ffdf;19:7ffe7;19:7ffe8;19:7ffe9;19:7ffea;19:7ffeb;19:7ffe6;19:7ffe0;19:7ffe1;19:7ffe2;19:7ffe3;19:7ffe4;19:7ffe5;19:7ffd7;19:7ffec;19:7fff4;19:7fff3"
+		local SPEC_HUFF_STRS = {
+			"11:7f8;9:1f1;11:7fd;10:3f5;7:68;10:3f0;11:7f7;9:1ec;11:7f5;10:3f1;7:72;10:3f4;7:74;5:11;7:76;9:1eb;7:6c;10:3f6;11:7fc;9:1e1;11:7f1;9:1f0;7:61;9:1f6;11:7f2;9:1ea;11:7fb;9:1f2;7:69;9:1ed;7:77;5:17;7:6f;9:1e6;7:64;9:1e5;7:67;5:15;7:62;5:12;1:0;5:14;7:65;5:16;7:6d;9:1e9;7:63;9:1e4;7:6b;5:13;7:71;9:1e3;7:70;9:1f3;11:7fe;9:1e7;11:7f3;9:1ef;7:60;9:1ee;11:7f0;9:1e2;11:7fa;10:3f3;7:6a;9:1e8;7:75;5:10;7:73;9:1f4;7:6e;10:3f7;11:7f6;9:1e0;11:7f9;10:3f2;7:66;9:1f5;11:7ff;9:1f7;11:7f4",
+			"9:1f3;7:6f;9:1fd;8:eb;6:23;8:ea;9:1f7;8:e8;9:1fa;8:f2;6:2d;7:70;6:20;5:6;6:2b;7:6e;6:28;8:e9;9:1f9;7:66;8:f8;8:e7;6:1b;8:f1;9:1f4;7:6b;9:1f5;8:ec;6:2a;7:6c;6:2c;5:a;6:27;7:67;6:1a;8:f5;6:24;5:8;6:1f;5:9;3:0;5:7;6:1d;5:b;6:30;8:ef;6:1c;7:64;6:1e;5:c;6:29;8:f3;6:2f;8:f0;9:1fc;7:71;9:1f2;8:f4;6:21;8:e6;8:f7;7:68;9:1f8;8:ee;6:22;7:65;6:31;4:2;6:26;8:ed;6:25;7:6a;9:1fb;7:72;9:1fe;7:69;6:2e;8:f6;9:1ff;7:6d;9:1f6",
+			"1:0;4:9;8:ef;4:b;5:19;8:f0;9:1eb;9:1e6;10:3f2;4:a;6:35;9:1ef;6:34;6:37;9:1e9;9:1ed;9:1e7;10:3f3;9:1ee;10:3ed;13:1ffa;9:1ec;9:1f2;11:7f9;11:7f8;10:3f8;12:ff8;4:8;6:38;10:3f6;6:36;7:75;10:3f1;10:3eb;10:3ec;12:ff4;5:18;7:76;11:7f4;6:39;7:74;10:3ef;9:1f3;9:1f4;11:7f6;9:1e8;10:3ea;13:1ffc;8:f2;9:1f1;12:ffb;10:3f5;11:7f3;12:ffc;8:ee;10:3f7;15:7ffe;9:1f0;11:7f5;15:7ffd;13:1ffb;14:3ffa;16:ffff;8:f1;10:3f0;14:3ffc;9:1ea;10:3ee;14:3ffb;12:ff6;12:ffa;15:7ffc;11:7f2;12:ff5;16:fffe;10:3f4;11:7f7;15:7ffb;12:ff7;12:ff9;15:7ffa",
+			"4:7;5:16;8:f6;5:18;4:8;8:ef;9:1ef;8:f3;11:7f8;5:19;5:17;8:ed;5:15;4:1;8:e2;8:f0;7:70;10:3f0;9:1ee;8:f1;11:7fa;8:ee;8:e4;10:3f2;11:7f6;10:3ef;11:7fd;4:5;5:14;8:f2;4:9;4:4;8:e5;8:f4;8:e8;10:3f4;4:6;4:2;8:e7;4:3;4:0;7:6b;8:e3;7:69;9:1f3;8:eb;8:e6;10:3f6;7:6e;7:6a;9:1f4;10:3ec;9:1f0;10:3f9;8:f5;8:ec;11:7fb;8:ea;7:6f;10:3f7;11:7f9;10:3f3;12:fff;8:e9;7:6d;10:3f8;7:6c;7:68;9:1f5;10:3ee;9:1f2;11:7f4;11:7f7;10:3f1;12:ffe;10:3ed;9:1f1;11:7f5;11:7fe;10:3f5;11:7fc",
+			"13:1fff;12:ff7;11:7f4;11:7e8;10:3f1;11:7ee;11:7f9;12:ff8;13:1ffd;12:ffd;11:7f1;10:3e8;9:1e8;8:f0;9:1ec;10:3ee;11:7f2;12:ffa;12:ff4;10:3ef;9:1f2;8:e8;7:70;8:ec;9:1f0;10:3ea;11:7f3;11:7eb;9:1eb;8:ea;5:1a;4:8;5:19;8:ee;9:1ef;11:7ed;10:3f0;8:f2;7:73;4:b;1:0;4:a;7:71;8:f3;11:7e9;11:7ef;9:1ee;8:ef;5:18;4:9;5:1b;8:eb;9:1e9;11:7ec;11:7f6;10:3eb;9:1f3;8:ed;7:72;8:e9;9:1f1;10:3ed;11:7f7;12:ff6;11:7f0;10:3e9;9:1ed;8:f1;9:1ea;10:3ec;11:7f8;12:ff9;13:1ffc;12:ffc;12:ff5;11:7ea;10:3f3;10:3f2;11:7f5;12:ffb;13:1ffe",
+			"11:7fe;10:3fd;9:1f1;9:1eb;9:1f4;9:1ea;9:1f0;10:3fc;11:7fd;10:3f6;9:1e5;8:ea;7:6c;7:71;7:68;8:f0;9:1e6;10:3f7;9:1f3;8:ef;6:32;6:27;6:28;6:26;6:31;8:eb;9:1f7;9:1e8;7:6f;6:2e;4:8;4:4;4:6;6:29;7:6b;9:1ee;9:1ef;7:72;6:2d;4:2;4:0;4:3;6:2f;7:73;9:1fa;9:1e7;7:6e;6:2b;4:7;4:1;4:5;6:2c;7:6d;9:1ec;9:1f9;8:ee;6:30;6:24;6:2a;6:25;6:33;8:ec;9:1f2;10:3f8;9:1e4;8:ed;7:6a;7:70;7:69;7:74;8:f1;10:3fa;11:7ff;10:3f9;9:1f6;9:1ed;9:1f8;9:1e9;9:1f5;10:3fb;11:7fc",
+			"1:0;3:5;6:37;7:74;8:f2;9:1eb;10:3ed;11:7f7;3:4;4:c;6:35;7:71;8:ec;8:ee;9:1ee;9:1f5;6:36;6:34;7:72;8:ea;8:f1;9:1e9;9:1f3;10:3f5;7:73;7:70;8:eb;8:f0;9:1f1;9:1f0;10:3ec;10:3fa;8:f3;8:ed;9:1e8;9:1ef;10:3ef;10:3f1;10:3f9;11:7fb;9:1ed;8:ef;9:1ea;9:1f2;10:3f3;10:3f8;11:7f9;11:7fc;10:3ee;9:1ec;9:1f4;10:3f4;10:3f7;11:7f8;12:ffd;12:ffe;11:7f6;10:3f0;10:3f2;10:3f6;11:7fa;11:7fd;12:ffc;12:fff",
+			"5:e;4:5;5:10;6:30;7:6f;8:f1;9:1fa;10:3fe;4:3;3:0;4:4;5:12;6:2c;7:6a;7:75;8:f8;5:f;4:2;4:6;5:14;6:2e;7:69;7:72;8:f5;6:2f;5:11;5:13;6:2a;6:32;7:6c;8:ec;8:fa;7:71;6:2b;6:2d;6:31;7:6d;7:70;8:f2;9:1f9;8:ef;7:68;6:33;7:6b;7:6e;8:ee;8:f9;10:3fc;9:1f8;7:74;7:73;8:ed;8:f0;8:f6;9:1f6;9:1fd;10:3fd;8:f3;8:f4;8:f7;9:1f7;9:1fb;9:1fc;10:3ff",
+			"1:0;3:5;6:37;8:e7;9:1de;10:3ce;10:3d9;11:7c8;11:7cd;12:fc8;12:fdd;13:1fe4;13:1fec;3:4;4:c;6:35;7:72;8:ea;8:ed;9:1e2;10:3d1;10:3d3;10:3e0;11:7d8;12:fcf;12:fd5;6:36;6:34;7:71;8:e8;8:ec;9:1e1;10:3cf;10:3dd;10:3db;11:7d0;12:fc7;12:fd4;12:fe4;8:e6;7:70;8:e9;9:1dd;9:1e3;10:3d2;10:3dc;11:7cc;11:7ca;11:7de;12:fd8;12:fea;13:1fdb;9:1df;8:eb;9:1dc;9:1e6;10:3d5;10:3de;11:7cb;11:7dd;11:7dc;12:fcd;12:fe2;12:fe7;13:1fe1;10:3d0;9:1e0;9:1e4;10:3d6;11:7c5;11:7d1;11:7db;12:fd2;11:7e0;12:fd9;12:feb;13:1fe3;13:1fe9;11:7c4;9:1e5;10:3d7;11:7c6;11:7cf;11:7da;12:fcb;12:fda;12:fe3;12:fe9;13:1fe6;13:1ff3;13:1ff7;11:7d3;10:3d8;10:3e1;11:7d4;11:7d9;12:fd3;12:fde;13:1fdd;13:1fd9;13:1fe2;13:1fea;13:1ff1;13:1ff6;11:7d2;10:3d4;10:3da;11:7c7;11:7d7;11:7e2;12:fce;12:fdb;13:1fd8;13:1fee;14:3ff0;13:1ff4;14:3ff2;11:7e1;10:3df;11:7c9;11:7d6;12:fca;12:fd0;12:fe5;12:fe6;13:1feb;13:1fef;14:3ff3;14:3ff4;14:3ff5;12:fe0;11:7ce;11:7d5;12:fc6;12:fd1;12:fe1;13:1fe0;13:1fe8;13:1ff0;14:3ff1;14:3ff8;14:3ff6;15:7ffc;12:fe8;11:7df;12:fc9;12:fd7;12:fdc;13:1fdc;13:1fdf;13:1fed;13:1ff5;14:3ff9;14:3ffb;15:7ffd;15:7ffe;13:1fe7;12:fcc;12:fd6;12:fdf;13:1fde;13:1fda;13:1fe5;13:1ff2;14:3ffa;14:3ff7;14:3ffc;14:3ffd;15:7fff",
+			"6:22;5:8;6:1d;6:26;7:5f;8:d3;9:1cf;10:3d0;10:3d7;10:3ed;11:7f0;11:7f6;12:ffd;5:7;4:0;4:1;5:9;6:20;7:54;7:60;8:d5;8:dc;9:1d4;10:3cd;10:3de;11:7e7;6:1c;4:2;5:6;5:c;6:1e;6:28;7:5b;8:cd;8:d9;9:1ce;9:1dc;10:3d9;10:3f1;6:25;5:b;5:a;5:d;6:24;7:57;7:61;8:cc;8:dd;9:1cc;9:1de;10:3d3;10:3e7;7:5d;6:21;6:1f;6:23;6:27;7:59;7:64;8:d8;8:df;9:1d2;9:1e2;10:3dd;10:3ee;8:d1;7:55;6:29;7:56;7:58;7:62;8:ce;8:e0;8:e2;9:1da;10:3d4;10:3e3;11:7eb;9:1c9;7:5e;7:5a;7:5c;7:63;8:ca;8:da;9:1c7;9:1ca;9:1e0;10:3db;10:3e8;11:7ec;9:1e3;8:d2;8:cb;8:d0;8:d7;8:db;9:1c6;9:1d5;9:1d8;10:3ca;10:3da;11:7ea;11:7f1;9:1e1;8:d4;8:cf;8:d6;8:de;8:e1;9:1d0;9:1d6;10:3d1;10:3d5;10:3f2;11:7ee;11:7fb;10:3e9;9:1cd;9:1c8;9:1cb;9:1d1;9:1d7;9:1df;10:3cf;10:3e0;10:3ef;11:7e6;11:7f8;12:ffa;10:3eb;9:1dd;9:1d3;9:1d9;9:1db;10:3d2;10:3cc;10:3dc;10:3ea;11:7ed;11:7f3;11:7f9;12:ff9;11:7f2;10:3ce;9:1e4;10:3cb;10:3d8;10:3d6;10:3e2;10:3e5;11:7e8;11:7f4;11:7f5;11:7f7;12:ffb;11:7fa;10:3ec;10:3df;10:3e1;10:3e4;10:3e6;10:3f0;11:7e9;11:7ef;12:ff8;12:ffe;12:ffc;12:fff",
+			"4:0;5:6;6:19;7:3d;8:9c;8:c6;9:1a7;10:390;10:3c2;10:3df;11:7e6;11:7f3;12:ffb;11:7ec;12:ffa;12:ffe;10:38e;5:5;4:1;5:8;6:14;7:37;7:42;8:92;8:af;9:191;9:1a5;9:1b5;10:39e;10:3c0;10:3a2;10:3cd;11:7d6;8:ae;6:17;5:7;5:9;6:18;7:39;7:40;8:8e;8:a3;8:b8;9:199;9:1ac;9:1c1;10:3b1;10:396;10:3be;10:3ca;8:9d;7:3c;6:15;6:16;6:1a;7:3b;7:44;8:91;8:a5;8:be;9:196;9:1ae;9:1b9;10:3a1;10:391;10:3a5;10:3d5;8:94;8:9a;7:36;7:38;7:3a;7:41;8:8c;8:9b;8:b0;8:c3;9:19e;9:1ab;9:1bc;10:39f;10:38f;10:3a9;10:3cf;8:93;8:bf;7:3e;7:3f;7:43;7:45;8:9e;8:a7;8:b9;9:194;9:1a2;9:1ba;9:1c3;10:3a6;10:3a7;10:3bb;10:3d4;8:9f;9:1a0;8:8f;8:8d;8:90;8:98;8:a6;8:b6;8:c4;9:19f;9:1af;9:1bf;10:399;10:3bf;10:3b4;10:3c9;10:3e7;8:a8;9:1b6;8:ab;8:a4;8:aa;8:b2;8:c2;8:c5;9:198;9:1a4;9:1b8;10:38c;10:3a4;10:3c4;10:3c6;10:3dd;10:3e8;8:ad;10:3af;9:192;8:bd;8:bc;9:18e;9:197;9:19a;9:1a3;9:1b1;10:38d;10:398;10:3b7;10:3d3;10:3d1;10:3db;11:7dd;8:b4;10:3de;9:1a9;9:19b;9:19c;9:1a1;9:1aa;9:1ad;9:1b3;10:38b;10:3b2;10:3b8;10:3ce;10:3e1;10:3e0;11:7d2;11:7e5;8:b7;11:7e3;9:1bb;9:1a8;9:1a6;9:1b0;9:1b2;9:1b7;10:39b;10:39a;10:3ba;10:3b5;10:3d6;11:7d7;10:3e4;11:7d8;11:7ea;8:ba;11:7e8;10:3a0;9:1bd;9:1b4;10:38a;9:1c4;10:392;10:3aa;10:3b0;10:3bc;10:3d7;11:7d4;11:7dc;11:7db;11:7d5;11:7f0;8:c1;11:7fb;10:3c8;10:3a3;10:395;10:39d;10:3ac;10:3ae;10:3c5;10:3d8;10:3e2;10:3e6;11:7e4;11:7e7;11:7e0;11:7e9;11:7f7;9:190;11:7f2;10:393;9:1be;9:1c0;10:394;10:397;10:3ad;10:3c3;10:3c1;10:3d2;11:7da;11:7d9;11:7df;11:7eb;11:7f4;11:7fa;9:195;11:7f8;10:3bd;10:39c;10:3ab;10:3a8;10:3b3;10:3b9;10:3d0;10:3e3;10:3e5;11:7e2;11:7de;11:7ed;11:7f1;11:7f9;11:7fc;9:193;12:ffd;10:3dc;10:3b6;10:3c7;10:3cc;10:3cb;10:3d9;10:3da;11:7d3;11:7e1;11:7ee;11:7ef;11:7f5;11:7f6;12:ffc;12:fff;9:19d;9:1c2;8:b5;8:a1;8:96;8:97;8:95;8:99;8:a0;8:a2;8:ac;8:a9;8:b1;8:b3;8:bb;8:c0;9:18f;5:4",
+		}
+		local SWB_1024_48 = {0,4,8,12,16,20,24,28,32,36,40,48,56,64,72,80,88,96,108,120,132,144,160,176,196,216,240,264,292,320,352,384,416,448,480,512,544,576,608,640,672,704,736,768,800,832,864,896,928,1024}
+		local SWB_1024_32 = {0,4,8,12,16,20,24,28,32,36,40,48,56,64,72,80,88,96,108,120,132,144,160,176,196,216,240,264,292,320,352,384,416,448,480,512,544,576,608,640,672,704,736,768,800,832,864,896,928,960,992,1024}
+		local SWB_1024_24 = {0,4,8,12,16,20,24,28,32,36,40,44,52,60,68,76,84,92,100,108,116,124,136,148,160,172,188,204,220,240,260,284,308,336,364,396,432,468,508,552,600,652,704,768,832,896,960,1024}
+		local SWB_128_48 = {0,4,8,12,16,20,28,36,44,56,68,80,96,112,128}
+		local SWB_128_24 = {0,4,8,12,16,24,28,36,44,52,64,76,92,108,128}
+		local SR_MAP = {96000,88200,64000,48000,44100,32000,24000,22050,16000,12000,11025,8000,7350}
+
+		local tablesReady = false
+		local sfTree, specTrees, winTabs, iqTab, twLong, twShort, pow2Quarter
+
+		local function buildHuffTree(str)
+			local root = {}
+			local idx = 0
+			for bStr, cStr in str:gmatch("(%d+):([%da-fA-F]+)") do
+				local bits = tonumber(bStr)
+				local code = tonumber(cStr, 16)
+				local node = root
+				for s = bits - 1, 0, -1 do
+					local bit = bit32.band(bit32.rshift(code, s), 1)
+					if s == 0 then
+						node[bit] = idx
+					else
+						local nxt = node[bit]
+						if not nxt then
+							nxt = {}
+							node[bit] = nxt
+						end
+						node = nxt
+					end
+				end
+				idx = idx + 1
+			end
+			return root
+		end
+
+		local function besselI0(x)
+			local s, t, k = 1, 1, 1
+			while t > 1e-12 * s do
+				local r = (x * 0.5) / k
+				t = t * r * r
+				s = s + t
+				k = k + 1
+			end
+			return s
+		end
+
+		local function makeKBD(N, alpha)
+			local M = N / 2
+			local denom = besselI0(math.pi * alpha)
+			local w = table.create(M + 1)
+			local acc = 0
+			for n = 0, M do
+				local x = 4 * n / N - 1
+				local arg = math.max(0, 1 - x * x)
+				acc = acc + besselI0(math.pi * alpha * math.sqrt(arg)) / denom
+				w[n + 1] = acc
+			end
+			local out = table.create(N)
+			local tot = w[M + 1]
+			for n = 0, M - 1 do
+				local v = math.sqrt(w[n + 1] / tot)
+				out[n + 1] = v
+				out[N - n] = v
+			end
+			return out
+		end
+
+		local function makeSine(N)
+			local out = table.create(N)
+			for n = 0, N - 1 do
+				out[n + 1] = math.sin((n + 0.5) * math.pi / N)
+			end
+			return out
+		end
+
+		local function makeTwiddles(N)
+			local N4 = N / 4
+			local cs, sn = table.create(N4), table.create(N4)
+			for k = 0, N4 - 1 do
+				local a = 2 * math.pi * (k + 0.125) / N
+				cs[k + 1] = math.cos(a)
+				sn[k + 1] = math.sin(a)
+			end
+			return cs, sn
+		end
+
+		local function ensureTables()
+			if tablesReady then return end
+			tablesReady = true
+			sfTree = buildHuffTree(SF_HUFF_STR)
+			specTrees = {}
+			for i = 1, 11 do
+				specTrees[i] = buildHuffTree(SPEC_HUFF_STRS[i])
+			end
+			winTabs = {
+				s2048 = makeSine(2048),
+				k2048 = makeKBD(2048, 4),
+				s256 = makeSine(256),
+				k256 = makeKBD(256, 6),
+			}
+			iqTab = table.create(8192)
+			for i = 0, 8191 do
+				iqTab[i + 1] = i ^ (4 / 3)
+			end
+			pow2Quarter = {}
+			for sf = -100, 355 do
+				pow2Quarter[sf] = 2 ^ (0.25 * (sf - 100))
+			end
+			local cL, sL = makeTwiddles(2048)
+			local cS, sS = makeTwiddles(256)
+			twLong = {cL, sL}
+			twShort = {cS, sS}
+		end
+
+		local function fftInplace(re, im, n)
+			local j = 0
+			for i = 1, n - 1 do
+				local bit = bit32.rshift(n, 1)
+				while bit32.band(j, bit) ~= 0 do
+					j = bit32.bxor(j, bit)
+					bit = bit32.rshift(bit, 1)
+				end
+				j = bit32.bxor(j, bit)
+				if i < j then
+					local ii, jj = i + 1, j + 1
+					re[ii], re[jj] = re[jj], re[ii]
+					im[ii], im[jj] = im[jj], im[ii]
+				end
+			end
+			local len = 2
+			while len <= n do
+				local ang = -2 * math.pi / len
+				local wlenR, wlenI = math.cos(ang), math.sin(ang)
+				local half = len / 2
+				for i = 1, n, len do
+					local wr, wi = 1, 0
+					for k = 0, half - 1 do
+						local idx1 = i + k
+						local idx2 = idx1 + half
+						local ur, ui = re[idx1], im[idx1]
+						local vr = re[idx2] * wr - im[idx2] * wi
+						local vi = re[idx2] * wi + im[idx2] * wr
+						re[idx1] = ur + vr
+						im[idx1] = ui + vi
+						re[idx2] = ur - vr
+						im[idx2] = ui - vi
+						local nwr = wr * wlenR - wi * wlenI
+						wi = wr * wlenI + wi * wlenR
+						wr = nwr
+					end
+				end
+				len = len * 2
+			end
+		end
+
+		local function imdct(X, isShort)
+			local N = isShort and 256 or 2048
+			local N2, N4 = N / 2, N / 4
+			local tw = isShort and twShort or twLong
+			local cs, sn = tw[1], tw[2]
+			local re, im = table.create(N4), table.create(N4)
+			for k = 0, N4 - 1 do
+				local c, s = cs[k + 1], sn[k + 1]
+				local xr, xi = X[2 * k + 1], X[N2 - 2 * k]
+				re[k + 1] = xr * c + xi * s
+				im[k + 1] = xi * c - xr * s
+			end
+			fftInplace(re, im, N4)
+			local out = table.create(N, 0)
+			local scale = 2 / N
+			for n = 0, N4 - 1 do
+				local c, s = cs[n + 1], sn[n + 1]
+				local yr = (re[n + 1] * c + im[n + 1] * s) * scale
+				local yi = (im[n + 1] * c - re[n + 1] * s) * scale
+				out[N4 + 2 * n + 1] = yi
+				out[3 * N4 - 2 * n] = -yr
+			end
+			for n = 0, N4 - 1 do
+				out[n + 1] = -out[N2 - n]
+				out[3 * N4 + n + 1] = out[3 * N4 - n]
+			end
+			return out
+		end
+
+		local function invQuant(q)
+			local aq = math.abs(q)
+			local v = aq < 8192 and iqTab[aq + 1] or (aq ^ (4 / 3))
+			return q < 0 and -v or v
+		end
+
+		local function newBitReader(str, startIdx, endIdx)
+			local br = {
+				str = str,
+				byteIdx = startIdx,
+				endIdx = endIdx,
+				curByte = string.byte(str, startIdx) or 0,
+				bitLeft = 8,
+			}
+			function br:read(n)
+				local v = 0
+				while n > 0 do
+					if self.bitLeft == 0 then
+						self.byteIdx = self.byteIdx + 1
+						self.curByte = self.byteIdx <= self.endIdx and (string.byte(self.str, self.byteIdx) or 0) or 0
+						self.bitLeft = 8
+					end
+					local take = n < self.bitLeft and n or self.bitLeft
+					local shift = self.bitLeft - take
+					local mask = bit32.lshift(1, take) - 1
+					v = bit32.bor(bit32.lshift(v, take), bit32.band(bit32.rshift(self.curByte, shift), mask))
+					self.bitLeft = shift
+					n = n - take
+				end
+				return v
+			end
+			function br:readHuff(tree)
+				local node = tree
+				while type(node) == "table" do
+					if self.bitLeft == 0 then
+						self.byteIdx = self.byteIdx + 1
+						self.curByte = self.byteIdx <= self.endIdx and (string.byte(self.str, self.byteIdx) or 0) or 0
+						self.bitLeft = 8
+					end
+					self.bitLeft = self.bitLeft - 1
+					local bit = bit32.band(bit32.rshift(self.curByte, self.bitLeft), 1)
+					node = node[bit]
+				end
+				return node
+			end
+			return br
+		end
+
+		local function decodeHcbTuple(br, cb, outSpec, baseIdx)
+			local idx = br:readHuff(specTrees[cb])
+			if cb <= 2 then
+				outSpec[baseIdx] = invQuant(math.floor(idx / 27) - 1)
+				outSpec[baseIdx + 1] = invQuant((math.floor(idx / 9) % 3) - 1)
+				outSpec[baseIdx + 2] = invQuant((math.floor(idx / 3) % 3) - 1)
+				outSpec[baseIdx + 3] = invQuant((idx % 3) - 1)
+			elseif cb <= 4 then
+				local v0, v1, v2, v3 = math.floor(idx / 27), math.floor(idx / 9) % 3, math.floor(idx / 3) % 3, idx % 3
+				if v0 ~= 0 and br:read(1) == 1 then v0 = -v0 end
+				if v1 ~= 0 and br:read(1) == 1 then v1 = -v1 end
+				if v2 ~= 0 and br:read(1) == 1 then v2 = -v2 end
+				if v3 ~= 0 and br:read(1) == 1 then v3 = -v3 end
+				outSpec[baseIdx] = invQuant(v0)
+				outSpec[baseIdx + 1] = invQuant(v1)
+				outSpec[baseIdx + 2] = invQuant(v2)
+				outSpec[baseIdx + 3] = invQuant(v3)
+			elseif cb <= 6 then
+				outSpec[baseIdx] = invQuant(math.floor(idx / 9) - 4)
+				outSpec[baseIdx + 1] = invQuant((idx % 9) - 4)
+			elseif cb <= 8 then
+				local v0, v1 = math.floor(idx / 8), idx % 8
+				if v0 ~= 0 and br:read(1) == 1 then v0 = -v0 end
+				if v1 ~= 0 and br:read(1) == 1 then v1 = -v1 end
+				outSpec[baseIdx] = invQuant(v0)
+				outSpec[baseIdx + 1] = invQuant(v1)
+			elseif cb <= 10 then
+				local v0, v1 = math.floor(idx / 13), idx % 13
+				if v0 ~= 0 and br:read(1) == 1 then v0 = -v0 end
+				if v1 ~= 0 and br:read(1) == 1 then v1 = -v1 end
+				outSpec[baseIdx] = invQuant(v0)
+				outSpec[baseIdx + 1] = invQuant(v1)
+			else
+				local v0, v1 = math.floor(idx / 17), idx % 17
+				local s0 = v0 ~= 0 and br:read(1) or 0
+				local s1 = v1 ~= 0 and br:read(1) or 0
+				if v0 == 16 then
+					local n = 4
+					while br:read(1) == 1 do n = n + 1 end
+					v0 = bit32.lshift(1, n) + br:read(n)
+				end
+				if v1 == 16 then
+					local n = 4
+					while br:read(1) == 1 do n = n + 1 end
+					v1 = bit32.lshift(1, n) + br:read(n)
+				end
+				outSpec[baseIdx] = invQuant(s0 == 1 and -v0 or v0)
+				outSpec[baseIdx + 1] = invQuant(s1 == 1 and -v1 or v1)
+			end
+		end
+
+		local function readIcsInfo(br)
+			br:read(1)
+			local ws = br:read(2)
+			local sh = br:read(1)
+			local maxSfb, groups
+			if ws == 2 then
+				maxSfb = br:read(4)
+				local grp = br:read(7)
+				groups = {}
+				local cur = 1
+				for g = 6, 0, -1 do
+					if bit32.band(bit32.rshift(grp, g), 1) == 1 then
+						cur = cur + 1
+					else
+						groups[#groups + 1] = cur
+						cur = 1
+					end
+				end
+				groups[#groups + 1] = cur
+			else
+				maxSfb = br:read(6)
+				br:read(1)
+				groups = {1}
+			end
+			return ws, sh, maxSfb, groups
+		end
+
+		local function readIcs(br, commonWin, ws, sh, maxSfb, groups, swbLong, swbShort)
+			local globalGain = br:read(8)
+			if not commonWin then
+				ws, sh, maxSfb, groups = readIcsInfo(br)
+			end
+			local numG = #groups
+			local sectBits = ws == 2 and 3 or 5
+			local sectEsc = bit32.lshift(1, sectBits) - 1
+			local sfbCb = table.create(numG)
+			for g = 1, numG do
+				local row = table.create(maxSfb, 0)
+				local k = 1
+				while k <= maxSfb do
+					local cb = br:read(4)
+					local sl = 0
+					while true do
+						local incr = br:read(sectBits)
+						sl = sl + incr
+						if incr ~= sectEsc then break end
+					end
+					for i = k, math.min(k + sl - 1, maxSfb) do
+						row[i] = cb
+					end
+					k = k + sl
+				end
+				sfbCb[g] = row
+			end
+			local sf, isPos, noiseE, noisePcm = globalGain, 0, globalGain - 90, true
+			local sfVals = table.create(numG)
+			for g = 1, numG do
+				local row = table.create(maxSfb, 0)
+				for sfb = 1, maxSfb do
+					local cb = sfbCb[g][sfb]
+					if cb == 14 or cb == 15 then
+						isPos = isPos + (br:readHuff(sfTree) - 60)
+						row[sfb] = isPos
+					elseif cb == 13 then
+						if noisePcm then
+							noisePcm = false
+							noiseE = noiseE + (br:read(9) - 256)
+						else
+							noiseE = noiseE + (br:readHuff(sfTree) - 60)
+						end
+						row[sfb] = noiseE
+					elseif cb ~= 0 then
+						sf = sf + (br:readHuff(sfTree) - 60)
+						row[sfb] = sf
+					end
+				end
+				sfVals[g] = row
+			end
+			if br:read(1) == 1 then
+				local np = br:read(2) + 1
+				br:read(6)
+				for _ = 1, np do br:read(9) end
+			end
+			local tns = nil
+			if br:read(1) == 1 then
+				tns = {}
+				local nfBits = ws == 2 and 1 or 2
+				local lenBits = ws == 2 and 4 or 6
+				local ordBits = ws == 2 and 3 or 5
+				local nw = ws == 2 and 8 or 1
+				for w = 1, nw do
+					local nf = br:read(nfBits)
+					local filts = {}
+					if nf > 0 then
+						local cres = br:read(1)
+						for _ = 1, nf do
+							local flen = br:read(lenBits)
+							local ord = br:read(ordBits)
+							if ord > 0 then
+								local dir = br:read(1)
+								local comp = br:read(1)
+								local cbits = (cres == 1 and 4 or 3) - comp
+								local coefs = table.create(ord)
+								for c = 1, ord do coefs[c] = br:read(cbits) end
+								filts[#filts + 1] = {flen, ord, dir, cres, comp, coefs}
+							else
+								filts[#filts + 1] = {flen, 0}
+							end
+						end
+					end
+					tns[w] = filts
+				end
+			end
+			br:read(1) -- gain_control
+			local swb = ws == 2 and swbShort or swbLong
+			local spec = table.create(1024, 0)
+			local winStart = 0
+			for g = 1, numG do
+				local glen = groups[g]
+				local cbRow = sfbCb[g]
+				if ws == 2 then
+					for sfb = 1, maxSfb do
+						local cb = cbRow[sfb]
+						if cb > 0 and cb < 13 then
+							local s0, s1 = swb[sfb], swb[sfb + 1]
+							local step = cb <= 4 and 4 or 2
+							for w = 0, glen - 1 do
+								local base = (winStart + w) * 128
+								for k = s0, s1 - 1, step do
+									decodeHcbTuple(br, cb, spec, base + k + 1)
+								end
+							end
+						end
+					end
+				else
+					for sfb = 1, maxSfb do
+						local cb = cbRow[sfb]
+						if cb > 0 and cb < 13 then
+							local s0, s1 = swb[sfb], swb[sfb + 1]
+							local step = cb <= 4 and 4 or 2
+							for k = s0, s1 - 1, step do
+								decodeHcbTuple(br, cb, spec, k + 1)
+							end
+						end
+					end
+				end
+				winStart = winStart + glen
+			end
+			winStart = 0
+			for g = 1, numG do
+				local glen = groups[g]
+				local cbRow, sfRow = sfbCb[g], sfVals[g]
+				for sfb = 1, maxSfb do
+					local cb = cbRow[sfb]
+					if cb > 0 and cb < 13 then
+						local sfv = sfRow[sfb]
+						local gain = pow2Quarter[sfv] or (2 ^ (0.25 * (sfv - 100)))
+						local s0, s1 = swb[sfb], swb[sfb + 1]
+						for w = 0, glen - 1 do
+							local base = ws == 2 and ((winStart + w) * 128) or 0
+							for k = base + s0 + 1, base + s1 do
+								spec[k] = spec[k] * gain
+							end
+						end
+					end
+				end
+				winStart = winStart + glen
+			end
+			return {
+				ws = ws, sh = sh, maxSfb = maxSfb, groups = groups,
+				sfbCb = sfbCb, sfVals = sfVals, spec = spec, tns = tns
+			}
+		end
+
+		local function applyTns(ics, swbLong, swbShort)
+			local tns = ics.tns
+			if not tns then return end
+			local ws = ics.ws
+			local swb = ws == 2 and swbShort or swbLong
+			local maxBands = ws == 2 and (#swbShort - 1) or (#swbLong - 1)
+			local nw = ws == 2 and 8 or 1
+			local spec = ics.spec
+			for w = 1, nw do
+				local base = ws == 2 and ((w - 1) * 128) or 0
+				local bottom = math.min(maxBands, ics.maxSfb)
+				for _, f in ipairs(tns[w]) do
+					local flen, ord = f[1], f[2]
+					local top = bottom
+					bottom = math.max(0, top - flen)
+					if ord > 0 and top > bottom then
+						local dir, cres, comp, coefs = f[3], f[4], f[5], f[6]
+						local bits = (cres == 1 and 4 or 3) - comp
+						local sMask = bit32.lshift(1, bits - 1)
+						local rBits = cres == 1 and 4 or 3
+						local iqfac = (bit32.lshift(1, rBits - 1) - 0.5) / (math.pi * 0.5)
+						local iqfacM = (bit32.lshift(1, rBits - 1) + 0.5) / (math.pi * 0.5)
+						local lpc = table.create(ord + 1, 0)
+						lpc[1] = 1
+						for m = 1, ord do
+							local c = coefs[m]
+							if bit32.band(c, sMask) ~= 0 then
+								c = c - bit32.lshift(sMask, 1)
+							end
+							local k = math.sin(c / (c >= 0 and iqfac or iqfacM))
+							local bArr = {}
+							for i = 1, m - 1 do
+								bArr[i] = lpc[i + 1] + k * lpc[m - i + 1]
+							end
+							for i = 1, m - 1 do
+								lpc[i + 1] = bArr[i]
+							end
+							lpc[m + 1] = k
+						end
+						local s0, s1 = swb[bottom + 1], swb[top + 1]
+						local step = dir == 1 and -1 or 1
+						local pos = dir == 1 and s1 or (s0 + 1)
+						local state = table.create(ord, 0)
+						for _ = 1, (s1 - s0) do
+							local y = spec[base + pos]
+							for i = 1, ord do
+								y = y - lpc[i + 1] * state[i]
+							end
+							spec[base + pos] = y
+							for i = ord, 2, -1 do
+								state[i] = state[i - 1]
+							end
+							state[1] = y
+							pos = pos + step
+						end
+					end
+				end
+			end
+		end
+
+		local function parseMp4Frames(m4a)
+			local len = #m4a
+			local sampleRate, channels = 44100, 2
+			local frames = {}
+			local stszSizes, stcoOffsets, stscEntries = nil, nil, nil
+
+			local function u32(p)
+				return string.unpack(">I4", m4a, p)
+			end
+			local function parseEsds(p, endP)
+				local sub = m4a:sub(p, endP)
+				local idx = sub:find("\x05", 1, true)
+				if idx and idx + 2 <= #sub then
+					local b0, b1 = string.byte(sub, idx + 2, idx + 3)
+					if b0 and b1 then
+						local srIdx = bit32.bor(bit32.lshift(bit32.band(b0, 7), 1), bit32.rshift(b1, 7))
+						local ch = bit32.band(bit32.rshift(b1, 3), 15)
+						if SR_MAP[srIdx + 1] then sampleRate = SR_MAP[srIdx + 1] end
+						if ch > 0 then channels = ch end
+					end
+				end
+			end
+			local function walk(pos, endPos, moofBase, tfhdDefSz)
+				while pos + 8 <= endPos do
+					local sz = u32(pos)
+					local typ = m4a:sub(pos + 4, pos + 7)
+					local hdr = 8
+					if sz == 1 and pos + 16 <= endPos then
+						sz = string.unpack(">I8", m4a, pos + 8)
+						hdr = 16
+					elseif sz == 0 then
+						sz = endPos - pos + 1
+					end
+					if sz < 8 or pos + sz - 1 > endPos then break end
+					local body = pos + hdr
+					local boxEnd = pos + sz - 1
+					if typ == "moov" or typ == "trak" or typ == "mdia" or typ == "minf" or typ == "stbl" or typ == "traf" then
+						walk(body, boxEnd, moofBase, tfhdDefSz)
+					elseif typ == "moof" then
+						walk(body, boxEnd, pos, tfhdDefSz)
+					elseif typ == "mdhd" and body + 20 <= boxEnd then
+						local ver = string.byte(m4a, body)
+						local tsOff = ver == 1 and (body + 20) or (body + 12)
+						if tsOff + 3 <= boxEnd then
+							local ts = u32(tsOff)
+							if ts >= 8000 and ts <= 96000 then sampleRate = ts end
+						end
+					elseif typ == "stsd" and body + 16 <= boxEnd then
+						local mp4aPos = m4a:find("mp4a", body, true)
+						if mp4aPos and mp4aPos < boxEnd then
+							local esdsPos = m4a:find("esds", mp4aPos, true)
+							if esdsPos and esdsPos + 8 < boxEnd then
+								parseEsds(esdsPos + 4, math.min(boxEnd, esdsPos + 64))
+							end
+						end
+					elseif typ == "stsz" and body + 11 <= boxEnd then
+						local defSz = u32(body + 4)
+						local cnt = u32(body + 8)
+						stszSizes = table.create(cnt)
+						if defSz > 0 then
+							for i = 1, cnt do stszSizes[i] = defSz end
+						else
+							local p = body + 12
+							for i = 1, cnt do
+								if p + 3 > boxEnd then break end
+								stszSizes[i] = u32(p)
+								p = p + 4
+							end
+						end
+					elseif typ == "stco" and body + 7 <= boxEnd then
+						local cnt = u32(body + 4)
+						stcoOffsets = table.create(cnt)
+						local p = body + 8
+						for i = 1, cnt do
+							if p + 3 > boxEnd then break end
+							stcoOffsets[i] = u32(p) + 1
+							p = p + 4
+						end
+					elseif typ == "stsc" and body + 7 <= boxEnd then
+						local cnt = u32(body + 4)
+						stscEntries = table.create(cnt)
+						local p = body + 8
+						for i = 1, cnt do
+							if p + 11 > boxEnd then break end
+							stscEntries[i] = { firstChunk = u32(p), samplesPerChunk = u32(p + 4) }
+							p = p + 12
+						end
+					elseif typ == "tfhd" and body + 7 <= boxEnd then
+						local flags = bit32.band(u32(body), 0xFFFFFF)
+						local p = body + 8
+						if bit32.band(flags, 0x01) ~= 0 then p = p + 8 end
+						if bit32.band(flags, 0x02) ~= 0 then p = p + 4 end
+						if bit32.band(flags, 0x08) ~= 0 then p = p + 4 end
+						if bit32.band(flags, 0x10) ~= 0 and p + 3 <= boxEnd then
+							tfhdDefSz = u32(p)
+						end
+					elseif typ == "trun" and body + 7 <= boxEnd then
+						local flags = bit32.band(u32(body), 0xFFFFFF)
+						local cnt = u32(body + 4)
+						local p = body + 8
+						local dataOff = 0
+						if bit32.band(flags, 0x01) ~= 0 and p + 3 <= boxEnd then
+							dataOff = string.unpack(">i4", m4a, p)
+							p = p + 4
+						end
+						if bit32.band(flags, 0x04) ~= 0 then p = p + 4 end
+						local curOff = (moofBase or 1) + dataOff
+						local hasDur = bit32.band(flags, 0x100) ~= 0
+						local hasSz = bit32.band(flags, 0x200) ~= 0
+						local hasFlg = bit32.band(flags, 0x400) ~= 0
+						local hasCts = bit32.band(flags, 0x800) ~= 0
+						for _ = 1, cnt do
+							if hasDur then p = p + 4 end
+							local ssz = tfhdDefSz or 0
+							if hasSz and p + 3 <= boxEnd then
+								ssz = u32(p)
+								p = p + 4
+							end
+							if hasFlg then p = p + 4 end
+							if hasCts then p = p + 4 end
+							if ssz > 0 and curOff + ssz - 1 <= len then
+								frames[#frames + 1] = { curOff, curOff + ssz - 1 }
+								curOff = curOff + ssz
+							end
+						end
+					end
+					pos = pos + sz
+				end
+			end
+			walk(1, len, nil, 0)
+			if #frames == 0 and stszSizes and stcoOffsets and #stszSizes > 0 and #stcoOffsets > 0 then
+				local sIdx = 1
+				local scIdx = 1
+				local spc = (stscEntries and stscEntries[1] and stscEntries[1].samplesPerChunk) or 1
+				for cIdx = 1, #stcoOffsets do
+					if stscEntries and stscEntries[scIdx + 1] and cIdx >= stscEntries[scIdx + 1].firstChunk then
+						scIdx = scIdx + 1
+						spc = stscEntries[scIdx].samplesPerChunk
+					end
+					local off = stcoOffsets[cIdx]
+					for _ = 1, spc do
+						local ssz = stszSizes[sIdx]
+						if not ssz then break end
+						if off + ssz - 1 <= len then
+							frames[#frames + 1] = { off, off + ssz - 1 }
+						end
+						off = off + ssz
+						sIdx = sIdx + 1
+					end
+				end
+			end
+			return frames, sampleRate, channels
+		end
+
+		decodeM4AToWav = function(m4a, onProgress)
+			ensureTables()
+			local frames, sampleRate, _channels = parseMp4Frames(m4a)
+			if #frames == 0 then return nil, nil, sampleRate, "No AAC frames in MP4" end
+			local swbLong = sampleRate >= 44100 and SWB_1024_48 or (sampleRate >= 32000 and SWB_1024_32 or SWB_1024_24)
+			local swbShort = sampleRate >= 32000 and SWB_128_48 or SWB_128_24
+
+			local overlapL, overlapR = table.create(1024, 0), table.create(1024, 0)
+			local prevShapeL, prevShapeR = 0, 0
+
+			local function windowAndOla(ics, ov, prevSh)
+				local ws, sh = ics.ws, ics.sh
+				local out = table.create(1024, 0)
+				if ws == 2 then
+					local wp = prevSh == 1 and winTabs.k256 or winTabs.s256
+					local wc = sh == 1 and winTabs.k256 or winTabs.s256
+					local buf = table.create(2048, 0)
+					local spec = ics.spec
+					for g = 0, 7 do
+						local sub = table.create(128)
+						local base = g * 128
+						for i = 1, 128 do sub[i] = spec[base + i] end
+						local td = imdct(sub, true)
+						local off = 448 + base
+						local wLeft = g == 0 and wp or wc
+						for n = 1, 128 do
+							buf[off + n] = buf[off + n] + td[n] * wLeft[n]
+							buf[off + 128 + n] = buf[off + 128 + n] + td[128 + n] * wc[128 + n]
+						end
+					end
+					for n = 1, 1024 do
+						out[n] = ov[n] + buf[n]
+						ov[n] = buf[1024 + n]
+					end
+				else
+					local td = imdct(ics.spec, false)
+					local wlp = prevSh == 1 and winTabs.k2048 or winTabs.s2048
+					local wlc = sh == 1 and winTabs.k2048 or winTabs.s2048
+					local wsp = prevSh == 1 and winTabs.k256 or winTabs.s256
+					local wsc = sh == 1 and winTabs.k256 or winTabs.s256
+					if ws == 3 then
+						for n = 1, 448 do out[n] = ov[n] end
+						for n = 1, 128 do out[448 + n] = ov[448 + n] + td[448 + n] * wsp[n] end
+						for n = 577, 1024 do out[n] = ov[n] + td[n] end
+					else
+						for n = 1, 1024 do out[n] = ov[n] + td[n] * wlp[n] end
+					end
+					if ws == 1 then
+						for n = 1, 448 do ov[n] = td[1024 + n] end
+						for n = 1, 128 do ov[448 + n] = td[1472 + n] * wsc[128 + n] end
+						for n = 577, 1024 do ov[n] = 0 end
+					else
+						for n = 1, 1024 do ov[n] = td[1024 + n] * wlc[1024 + n] end
+					end
+				end
+				return out, sh
+			end
+
+			local pcmChunks = table.create(#frames + 1)
+			local specFrames = table.create(#frames)
+			local packFmt = string.rep("<i2i2", 1024)
+			local totalFrames = #frames
+			for fIdx = 1, totalFrames do
+				local fr = frames[fIdx]
+				local br = newBitReader(m4a, fr[1], fr[2])
+				local L, R
+				while true do
+					local elem = br:read(3)
+					if elem == 7 then break end
+					if elem == 6 then
+						local cnt = br:read(4)
+						if cnt == 15 then cnt = cnt + br:read(8) - 1 end
+						for _ = 1, cnt do br:read(8) end
+					elseif elem == 0 then
+						br:read(4)
+						local ics = readIcs(br, false, nil, nil, nil, nil, swbLong, swbShort)
+						applyTns(ics, swbLong, swbShort)
+						L, prevShapeL = windowAndOla(ics, overlapL, prevShapeL)
+						R = L
+					elseif elem == 1 then
+						br:read(4)
+						local cw = br:read(1) == 1
+						local msP, msUsed, ws, sh, maxSfb, groups = 0, nil, nil, nil, nil, nil
+						if cw then
+							ws, sh, maxSfb, groups = readIcsInfo(br)
+							msP = br:read(2)
+							if msP == 1 then
+								msUsed = table.create(#groups)
+								for g = 1, #groups do
+									local row = table.create(maxSfb)
+									for sfb = 1, maxSfb do row[sfb] = br:read(1) end
+									msUsed[g] = row
+								end
+							end
+						end
+						local ics0 = readIcs(br, cw, ws, sh, maxSfb, groups, swbLong, swbShort)
+						local ics1 = readIcs(br, cw, ws, sh, maxSfb, groups, swbLong, swbShort)
+						if cw then
+							local swb = ics0.ws == 2 and swbShort or swbLong
+							local winStart = 0
+							for g = 1, #ics0.groups do
+								local glen = ics0.groups[g]
+								for sfb = 1, ics0.maxSfb do
+									local cb0, cb1 = ics0.sfbCb[g][sfb], ics1.sfbCb[g][sfb]
+									local s0, s1 = swb[sfb], swb[sfb + 1]
+									if cb1 == 14 or cb1 == 15 then
+										local dirS = cb1 == 15 and 1 or -1
+										if msP == 1 and msUsed[g][sfb] == 1 then dirS = -dirS end
+										local scIs = dirS * (0.5 ^ (0.25 * ics1.sfVals[g][sfb]))
+										for w = 0, glen - 1 do
+											local base = ics0.ws == 2 and ((winStart + w) * 128) or 0
+											for k = base + s0 + 1, base + s1 do
+												ics1.spec[k] = ics0.spec[k] * scIs
+											end
+										end
+									elseif (msP == 2 or (msP == 1 and msUsed[g][sfb] == 1)) and cb0 ~= 13 and cb1 ~= 13 then
+										for w = 0, glen - 1 do
+											local base = ics0.ws == 2 and ((winStart + w) * 128) or 0
+											for k = base + s0 + 1, base + s1 do
+												local l, r = ics0.spec[k], ics1.spec[k]
+												ics0.spec[k] = l + r
+												ics1.spec[k] = l - r
+											end
+										end
+									end
+								end
+								winStart = winStart + glen
+							end
+						end
+						applyTns(ics0, swbLong, swbShort)
+						applyTns(ics1, swbLong, swbShort)
+						local bChars = table.create(64)
+						local s0, s1 = ics0.spec, ics1.spec
+						for b = 1, 64 do
+							local k0 = math.floor(((b - 1) / 64) ^ 1.7 * 512) + 1
+							local k1 = math.max(k0, math.floor((b / 64) ^ 1.7 * 512))
+							local acc = 0
+							for k = k0, k1 do
+								local mag = math.abs(s0[k]) + math.abs(s1[k])
+								if mag > acc then acc = mag end
+							end
+							local q = math.clamp(math.floor(math.log(1 + acc * 0.0025) * 48), 0, 255)
+							bChars[b] = string.char(q)
+						end
+						specFrames[fIdx] = table.concat(bChars)
+						L, prevShapeL = windowAndOla(ics0, overlapL, prevShapeL)
+						R, prevShapeR = windowAndOla(ics1, overlapR, prevShapeR)
+						break
+					else
+						break
+					end
+				end
+				if L and R then
+					local flat = table.create(2048)
+					local fi = 1
+					for n = 1, 1024 do
+						local lv = math.clamp(math.floor(L[n] + 0.5), -32768, 32767)
+						local rv = math.clamp(math.floor(R[n] + 0.5), -32768, 32767)
+						flat[fi] = lv
+						flat[fi + 1] = rv
+						fi = fi + 2
+					end
+					pcmChunks[#pcmChunks + 1] = string.pack(packFmt, table.unpack(flat))
+				end
+				if fIdx % 250 == 0 then
+					if onProgress then onProgress(fIdx, totalFrames) end
+					task.wait()
+				end
+			end
+			local dataSize = (#pcmChunks) * 4096
+			local byteRate = sampleRate * 4
+			local hdr = "RIFF"
+				.. string.pack("<I4", 36 + dataSize)
+				.. "WAVEfmt "
+				.. string.pack("<I4I2I2I4I4I2I2", 16, 1, 2, sampleRate, byteRate, 4, 16)
+				.. "data"
+				.. string.pack("<I4", dataSize)
+			return hdr .. table.concat(pcmChunks), specFrames, sampleRate, nil
+		end
+	end
+
+	local function downloadInChunks(url, contentLen, ua, onProgress)
+		local clen = tonumber(contentLen)
+		if clen and clen > 0 then
+			local chunks = {}
+			local pos = 0
+			local step = 524288
+			while pos < clen do
+				local stop = math.min(pos + step - 1, clen - 1)
+				local part, err = ymHttp({
+					Url = url,
+					Method = "GET",
+					Headers = {
+						["User-Agent"] = ua or VISIONOS_UA,
+						["Range"] = "bytes=" .. tostring(pos) .. "-" .. tostring(stop),
+					},
+				})
+				if not part or #part == 0 then
+					return nil, err or "Chunk download failed"
+				end
+				chunks[#chunks + 1] = part
+				pos = pos + #part
+				if onProgress then onProgress(pos, clen) end
+			end
+			return table.concat(chunks), nil
+		end
+		return ymHttp({ Url = url, Method = "GET", Headers = { ["User-Agent"] = ua or VISIONOS_UA } })
+	end
+
+	function YM.ensureVisitorData(videoId)
+		if type(YM.visitorData) == "string" and YM.visitorData ~= "" then
+			return YM.visitorData
+		end
+		local targetUrl = videoId and ("https://www.youtube.com/watch?v=" .. tostring(videoId)) or (YM.origin .. "/")
+		local html = ymHttp({ Url = targetUrl, Method = "GET", Headers = { ["User-Agent"] = CHROME_UA } })
+		if not html and videoId then
+			html = ymHttp({ Url = YM.origin .. "/", Method = "GET", Headers = { ["User-Agent"] = CHROME_UA } })
+		end
+		if type(html) == "string" then
+			local vis = html:match('"visitorData":"([^"]+)"')
+			if vis and vis ~= "" then
+				YM.visitorData = vis
+			end
+			if not YM.baseJs then
+				local jsPath = html:match('(/s/player/[^"\']+base%.js)')
+				if jsPath then
+					local js = ymHttp({ Url = "https://www.youtube.com" .. jsPath, Method = "GET", Headers = { ["User-Agent"] = CHROME_UA } })
+					if js then
+						YM.baseJs = js
+						YM.sigTs = tonumber(js:match("signatureTimestamp[:=](%d+)"))
+					end
+				end
+			end
+		end
+		return YM.visitorData
+	end
+
+	function YM.get_signatureTimestamp()
+		if YM.sigTs then return YM.sigTs end
+		YM.ensureVisitorData()
+		return YM.sigTs
+	end
+
+	local function urlDecode(s)
+		return (tostring(s or ""):gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16) or 32) end):gsub("+", " "))
+	end
+
+	local function parseQueryMap(q)
+		local out = {}
+		for pair in tostring(q or ""):gmatch("[^&]+") do
+			local k, v = pair:match("^([^=]+)=(.*)$")
+			if k then out[urlDecode(k)] = urlDecode(v) end
+		end
+		return out
+	end
+
+	local function decipherSig(s, js)
+		if type(s) ~= "string" or type(js) ~= "string" then return nil end
+		local body = js:match('function%([%w_$]+%){[%w_$]+=[%w_$]+%.split%(""%);(.-);return [%w_$]+%.join%(""%)')
+			or js:match('[%w_$]+=function%([%w_$]+%){[%w_$]+=[%w_$]+%.split%(""%);(.-);return [%w_$]+%.join%(""%)')
+		if not body then return nil end
+		local objName = body:match("([%w_$]+)%.[%w_$]+%(")
+		if not objName then return nil end
+		local objBody = js:match("var%s+" .. objName:gsub("%$", "%%$") .. "%s*=%s*(%b{})")
+		if not objBody then return nil end
+		local ops = {}
+		for fn, def in objBody:gmatch("([%w_$]+)%s*:%s*function%([^)]*%)%s*(%b{})") do
+			if def:find("reverse%(%)", 1, false) then
+				ops[fn] = "rev"
+			elseif def:find("splice%(", 1, false) then
+				ops[fn] = "spl"
+			else
+				ops[fn] = "swp"
+			end
+		end
+		local chars = {}
+		for i = 1, #s do chars[i] = s:sub(i, i) end
+		for fn, arg in body:gmatch("[%w_$]+%.([%w_$]+)%([^,]+,(%d+)%)") do
+			local op, n = ops[fn], tonumber(arg) or 0
+			if op == "rev" then
+				local i, j = 1, #chars
+				while i < j do
+					chars[i], chars[j] = chars[j], chars[i]
+					i = i + 1; j = j - 1
+				end
+			elseif op == "spl" and n > 0 then
+				for _ = 1, n do table.remove(chars, 1) end
+			elseif op == "swp" then
+				local idx = (n % #chars) + 1
+				chars[1], chars[idx] = chars[idx], chars[1]
+			end
+		end
+		return table.concat(chars)
+	end
+
+	function YM.get_song(videoId)
+		local vis = YM.ensureVisitorData(videoId)
+		local vBody = {
+			context = {
+				client = {
+					clientName = "VISIONOS",
+					clientVersion = "1.02",
+					deviceMake = "Apple",
+					deviceModel = "RealityDevice17,1",
+					hl = "en",
+					osName = "visionOS",
+					osVersion = "26.5.23O471",
+					userAgent = VISIONOS_UA,
+					visitorData = vis,
+				},
+				user = { lockedSafetyMode = false },
+			},
+			videoId = videoId,
+			contentCheckOk = true,
+			racyCheckOk = true,
+		}
+		local vHeaders = {
+			["Content-Type"] = "application/json",
+			["User-Agent"] = VISIONOS_UA,
+			["Origin"] = "https://www.youtube.com",
+			["X-YouTube-Client-Name"] = "101",
+			["X-YouTube-Client-Version"] = "1.02",
+		}
+		if vis and vis ~= "" then
+			vHeaders["X-Goog-Visitor-Id"] = vis
+		end
+		local raw, _err = ymHttp({
+			Url = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+			Method = "POST",
+			Headers = vHeaders,
+			Body = HttpService:JSONEncode(vBody),
+		})
+		if raw then
+			local ok, data = pcall(function() return HttpService:JSONDecode(raw) end)
+			if ok and type(data) == "table" and data.streamingData and data.streamingData.adaptiveFormats then
+				return data, nil
+			end
+		end
+		local sts = YM.get_signatureTimestamp()
+		local body = { videoId = videoId }
+		if sts then
+			body.playbackContext = { contentPlaybackContext = { signatureTimestamp = sts } }
+		end
+		return ymCall("player", body, false)
+	end
+
+	local origResolveAudio = resolveAudioAsset
+	resolveAudioAsset = function(track)
+		if not track then return nil, "No track" end
+		if track.assetId and tostring(track.assetId) ~= "" then
+			return tostring(track.assetId), nil
+		end
+		local vid = track.videoId
+		if not vid or vid == "" then return nil, "No videoId" end
+		if not (getcustomasset and writefile and isfile) then
+			return nil, "Executor missing getcustomasset/writefile"
+		end
+		for _, ext in ipairs({".wav", ".mp3", ".ogg"}) do
+			local cachePath = YM.cacheDir .. "/" .. vid .. ext
+			if isfile(cachePath) then
+				local ok, asset = pcall(getcustomasset, cachePath)
+				if ok and asset then return asset, nil end
+			end
+		end
+		local proxy = tostring(YM.Settings.ProxyUrl or ""):gsub("^%s+", ""):gsub("%s+$", "")
+		if proxy ~= "" and not proxy:find("127.0.0.1:8765", 1, true) then
+			local asset, pErr = origResolveAudio(track)
+			if asset then return asset, nil end
+			local _ = pErr
+		end
+		local song, songErr = YM.get_song(vid)
+		local fmts = song and song.streamingData and song.streamingData.adaptiveFormats
+		if type(fmts) == "table" then
+			table.sort(fmts, function(a, b)
+				local sa = (a.itag == 140 and 3) or (a.itag == 139 and 2) or (type(a.mimeType) == "string" and a.mimeType:find("mp4", 1, true) and 1 or 0)
+				local sb = (b.itag == 140 and 3) or (b.itag == 139 and 2) or (type(b.mimeType) == "string" and b.mimeType:find("mp4", 1, true) and 1 or 0)
+				return sa > sb
+			end)
+			local lastDlErr
+			for _, f in ipairs(fmts) do
+				if type(f.mimeType) == "string" and f.mimeType:find("audio/mp4", 1, true) then
+					local streamUrl = f.url
+					if not streamUrl and f.signatureCipher and YM.baseJs then
+						local q = parseQueryMap(f.signatureCipher)
+						local dec = q.s and decipherSig(q.s, YM.baseJs)
+						if dec and q.url then
+							streamUrl = q.url .. "&" .. (q.sp or "signature") .. "=" .. HttpService:UrlEncode(dec)
+						end
+					end
+					if streamUrl then
+						local m4aBytes, dlErr = downloadInChunks(streamUrl, f.contentLength, VISIONOS_UA, function(got, tot)
+							if YM.currentTrack == track then
+								uiState.statusText = "downloading... " .. tostring(math.floor((got / tot) * 100)) .. "%"
+								uiState.refreshUI()
+							end
+						end)
+						if m4aBytes and #m4aBytes > 1024 then
+							if YM.currentTrack == track then
+								uiState.statusText = "decoding wav..."
+								uiState.refreshUI()
+							end
+							local wavBytes, specFrames, sr, decErr = decodeM4AToWav(m4aBytes, function(curF, totF)
+								if YM.currentTrack == track then
+									uiState.statusText = "decoding wav... " .. tostring(math.floor((curF / totF) * 100)) .. "%"
+									uiState.refreshUI()
+								end
+							end)
+							if wavBytes then
+								if specFrames then
+									YM.decodedSpectrum[vid] = { frames = specFrames, fps = sr / 1024 }
+								end
+								local p = YM.cacheDir .. "/" .. vid .. ".wav"
+								pcall(function()
+									if makefolder then
+										if not isfolder("Fruitgeraeroyams") then makefolder("Fruitgeraeroyams") end
+										if not isfolder(YM.cacheDir) then makefolder(YM.cacheDir) end
+									end
+									writefile(p, wavBytes)
+								end)
+								local ok, ca = pcall(getcustomasset, p)
+								if ok and ca then return ca, nil end
+							else
+								lastDlErr = decErr
+							end
+						else
+							lastDlErr = dlErr
+						end
+					end
+				end
+			end
+			if lastDlErr then songErr = lastDlErr end
+		elseif song and song.playabilityStatus and song.playabilityStatus.reason then
+			songErr = tostring(song.playabilityStatus.reason)
+		end
+		if proxy:find("127.0.0.1:8765", 1, true) then
+			local asset, bErr = origResolveAudio(track)
+			if asset then return asset, nil end
+			local _ = bErr
+		end
+		return nil, songErr or "Failed to fetch audio stream"
+	end
+	resolveThumbAsset = function(track)
+		if not (track and track.thumbUrl and getcustomasset and writefile and isfile) then return nil end
+		local key = track.videoId or tostring(track.title)
+		if uiState.thumbCache[key] then return uiState.thumbCache[key] end
+		local path = YM.cacheDir .. "/thumb_" .. key:gsub("[^%w_-]", "") .. ".jpg"
+		if not isfile(path) then
+			local bytes = ymHttp({ Url = track.thumbUrl, Method = "GET" })
+			if not bytes or #bytes < 128 then return nil end
+			pcall(function()
+				if makefolder then
+					if not isfolder("Fruitgeraeroyams") then makefolder("Fruitgeraeroyams") end
+					if not isfolder(YM.cacheDir) then makefolder(YM.cacheDir) end
+				end
+				writefile(path, bytes)
+			end)
+		end
+		local ok, asset = pcall(getcustomasset, path)
+		if ok and asset then
+			uiState.thumbCache[key] = asset
+			return asset
+		end
+		return nil
+	end
+
+	local function effectiveVolume()
+		if YM.Settings.Mute then return 0 end
+		return (YM.Settings.Volume or 80) / 100
+	end
+
+	function YM.playTrack(track)
+		if not track then return end
+		YM.currentTrack = track
+		YM.isPlaying = true
+		YM.isPaused = false
+		uiState.statusText = "downloading..."
+		uiState.refreshUI()
+		local s = ensureSound()
+		s:Stop()
+		local asset, err = resolveAudioAsset(track)
+		if YM.currentTrack ~= track then return end
+		if asset then
+			s.SoundId = asset
+			s.Volume = effectiveVolume()
+			s.Looped = YM.Settings.LoopMode == "Track"
+			s:Play()
+			uiState.statusText = "playing"
+		else
+			local hint = tostring(err)
+			uiState.statusText = "error: " .. hint
+			Library:Notify({ Title = "YouTube Music", Text = trackLabel(track) .. " (" .. hint .. ")" })
+		end
+		uiState.refreshUI()
+		emitChange("state")
+	end
+
+	function YM.togglePause()
+		if not YM.sound then return end
+		if YM.isPaused then
+			YM.isPaused = false
+			YM.isPlaying = true
+			uiState.statusText = "playing"
+			pcall(function() YM.sound:Resume() end)
+		elseif YM.isPlaying then
+			YM.isPaused = true
+			uiState.statusText = "paused"
+			pcall(function() YM.sound:Pause() end)
+		elseif YM.queue[YM.queueIndex] then
+			YM.playTrack(YM.queue[YM.queueIndex])
+			return
+		end
+		uiState.refreshUI()
+		emitChange("state")
+	end
+
+	function YM.stop()
+		YM.isPlaying = false
+		YM.isPaused = false
+		uiState.statusText = "idle"
+		if YM.sound then pcall(function() YM.sound:Stop() end) end
+		uiState.refreshUI()
+		emitChange("state")
+	end
+
+	function YM.nextTrack()
+		if #YM.queue == 0 then return end
+		if YM.Settings.Shuffle and #YM.queue > 1 then
+			YM.queueIndex = math.random(1, #YM.queue)
+		elseif YM.queueIndex < #YM.queue then
+			YM.queueIndex = YM.queueIndex + 1
+		elseif YM.Settings.LoopMode == "Queue" then
+			YM.queueIndex = 1
+		elseif YM.Settings.AutoRadio and YM.currentTrack and YM.currentTrack.videoId then
+			local wp = YM.get_watch_playlist(YM.currentTrack.videoId)
+			if wp and wp.tracks and #wp.tracks > 1 then
+				for i = 2, math.min(#wp.tracks, 12) do
+					table.insert(YM.queue, wp.tracks[i])
+				end
+				YM.queueIndex = YM.queueIndex + 1
+			else
+				YM.stop()
+				return
+			end
+		else
+			YM.stop()
+			return
+		end
+		uiState.refreshQueue()
+		YM.playTrack(YM.queue[YM.queueIndex])
+	end
+
+	function YM.prevTrack()
+		if #YM.queue == 0 then return end
+		YM.queueIndex = math.max(1, YM.queueIndex - 1)
+		uiState.refreshQueue()
+		YM.playTrack(YM.queue[YM.queueIndex])
+	end
+
+	function YM.enqueue(track, playNow)
+		if not track then return end
+		table.insert(YM.queue, track)
+		if playNow or YM.queueIndex == 0 then
+			YM.queueIndex = #YM.queue
+			uiState.refreshQueue()
+			YM.playTrack(track)
+		else
+			uiState.refreshQueue()
+		end
+	end
+
+	function YM.destroy()
+		YM.stop()
+		for _, c in ipairs(YM.conns) do
+			pcall(function() c:Disconnect() end)
+		end
+		table.clear(YM.conns)
+		if YM.sound then pcall(function() YM.sound:Destroy() end); YM.sound = nil end
+		if YM.hud and YM.hud.gui then pcall(function() YM.hud.gui:Destroy() end); YM.hud = nil end
+		if YM.lyricsGui then pcall(function() YM.lyricsGui:Destroy() end); YM.lyricsGui = nil end
+	end
+
+	function YM.setVolume(v)
+		YM.Settings.Volume = clamp(tonumber(v) or 80, 0, 100)
+		if YM.sound then YM.sound.Volume = effectiveVolume() end
+	end
+	YM.resolveThumb = resolveThumbAsset
+	YM.uiState = uiState
+end
+
+return Library
