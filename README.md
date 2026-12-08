@@ -1,1 +1,1 @@
-To be honest if u want to use the ui libs its okay but dont go out of ur way to claim that u created it 
+You're welcome to use the UI libraries included in this repository in your own projects. All I ask is that you give proper credit and do not claim them as your own creation.
