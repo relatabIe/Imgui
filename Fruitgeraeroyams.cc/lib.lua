@@ -4108,6 +4108,8 @@ do
 			local specFrames = table.create(#frames)
 			local packFmt = string.rep("<i2i2", 1024)
 			local totalFrames = #frames
+			local lastYield = os.clock()
+			local lastProg = 0
 			for fIdx = 1, totalFrames do
 				local fr = frames[fIdx]
 				local br = newBitReader(m4a, fr[1], fr[2])
@@ -4210,9 +4212,14 @@ do
 					end
 					pcmChunks[#pcmChunks + 1] = string.pack(packFmt, table.unpack(flat))
 				end
-				if fIdx % 250 == 0 then
-					if onProgress then onProgress(fIdx, totalFrames) end
+				local now = os.clock()
+				if now - lastYield >= 0.004 then
+					if onProgress and (fIdx - lastProg >= 80 or fIdx == totalFrames) then
+						lastProg = fIdx
+						onProgress(fIdx, totalFrames)
+					end
 					task.wait()
+					lastYield = os.clock()
 				end
 			end
 			local dataSize = (#pcmChunks) * 4096
