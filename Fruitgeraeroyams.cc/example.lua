@@ -75,7 +75,7 @@ local function makeVisualizer(parent)
 
     local bars, values, peaks = {}, {}, {}
     local function rebuild(n)
-        for _, b in ipairs(bars) do b.bar:Destroy() b.cap:Destroy() end
+        for _, b in ipairs(bars) do b.bar:Destroy(); b.cap:Destroy() end
         table.clear(bars)
         for i = 1, n do
             local bar = U.frame({ AnchorPoint = Vector2.new(0, 1), BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0, Parent = area })
@@ -196,7 +196,7 @@ local function makeEspPreview(parent)
         hpText.Text = tostring(math.floor(v + 0.5))
     end
     function obj:Show(part, on)
-        if part == "box" then esp:FindFirstChildOfClass("UIStroke").Enabled = on outline:FindFirstChildOfClass("UIStroke").Enabled = on
+        if part == "box" then esp:FindFirstChildOfClass("UIStroke").Enabled = on; outline:FindFirstChildOfClass("UIStroke").Enabled = on
         elseif part == "name" then name.Visible = on
         elseif part == "health bar" then hpBack.Visible = on
         elseif part == "health number" then hpText.Visible = on
@@ -274,13 +274,13 @@ local function boot()
     task.wait(0.2)
 
     local signedIn = Instance.new("BindableEvent")
-    local user, pass
+    local user, _pass
     morph(594, function(s)
         s:AddHeader({ Icon = "user", Title = "sign in", Text = "enter your account to continue" })
         s:AddSpacer(6)
         user = s:AddTextbox({ Text = "username", Default = NAME })
         s:AddSpacer(2)
-        pass = s:AddTextbox({ Text = "password", Password = true, OnEnter = function() signedIn:Fire() end })
+        _pass = s:AddTextbox({ Text = "password", Password = true, OnEnter = function() signedIn:Fire() end })
         s:AddSpacer(6)
         s:AddButton({ Text = "login", Accent = true, Callback = function() signedIn:Fire() end })
     end)
@@ -341,7 +341,7 @@ local function boot()
             })
             details = function(gm)
                 head.Left.Text, head.Right.Text = gm.name, gm.build
-                status:Set(gm.status) expires:Set(gm.expires) updated:Set(gm.updated)
+                status:Set(gm.status); expires:Set(gm.expires); updated:Set(gm.updated)
             end
             lv:OnChanged(function(r) for _, gm in ipairs(games) do if gm.name == r.Cells[1] then details(gm) end end end)
             lv:Select(1, true)
@@ -625,9 +625,9 @@ do
         Lighting.FogStart = fogOn and fogStart or original.FogStart
         Lighting.FogEnd = fogOn and (fogStart + (1 - fogThick) * 1500 + 50) or original.FogEnd
     end
-    local fogKids = env:AddToggle({ Text = "fog (spooky)", Default = true, Callback = function(v) fogOn = v fog() end }):AddExtras()
-    fogKids:AddSlider({ Text = "thickness", Default = 0.35, Max = 1, Decimals = 2, Callback = function(v) fogThick = v fog() end })
-    fogKids:AddSlider({ Text = "starts at", Default = 120, Max = 500, Suffix = "m", Callback = function(v) fogStart = v fog() end })
+    local fogKids = env:AddToggle({ Text = "fog (spooky)", Default = true, Callback = function(v) fogOn = v; fog() end }):AddExtras()
+    fogKids:AddSlider({ Text = "thickness", Default = 0.35, Max = 1, Decimals = 2, Callback = function(v) fogThick = v; fog() end })
+    fogKids:AddSlider({ Text = "starts at", Default = 120, Max = 500, Suffix = "m", Callback = function(v) fogStart = v; fog() end })
     fogKids:AddColor({ Text = "fog colour", Default = rgb(118, 118, 118), Callback = function(c) Lighting.FogColor = c end })
     env:AddColor({ Text = "sky colour", Default = rgb(134, 136, 168) })
     env:AddDropdown({ Text = "weather", Options = { "nothing", "drizzle", "storm", "snow" } })
@@ -742,7 +742,7 @@ do
             b.LayoutOrder = order
             return b, ic
         end
-        add("shuffle", function() Music.shuffle = not Music.shuffle Library:Notify({ Title = "shuffle", Text = Music.shuffle and "on. chaos mode" or "off" }) end)
+        add("shuffle", function() Music.shuffle = not Music.shuffle; Library:Notify({ Title = "shuffle", Text = Music.shuffle and "on. chaos mode" or "off" }) end)
         add("prev", function() Music:Go(-1) end)
         local pb
         pb, pauseIcon = add("pause", function()
@@ -751,7 +751,7 @@ do
             pauseIcon = U.icon(pb, Music.playing and "pause" or "play", "TextDim")
         end)
         add("next", function() Music:Go(1) end)
-        add("loop", function() Music.loop = not Music.loop Library:Notify({ Title = "repeat", Text = Music.loop and "this song forever" or "off" }) end)
+        add("loop", function() Music.loop = not Music.loop; Library:Notify({ Title = "repeat", Text = Music.loop and "this song forever" or "off" }) end)
     end)
 
     local function coverFor(t)
@@ -778,7 +778,7 @@ do
     for _, t in ipairs(Playlist) do table.insert(rows, { Cells = { t.title, clock(t.length) }, Colors = { "TextOff", "TextOff" } }) end
     local lv = pl:AddList({ Rows = rows, Height = 66, Default = 1 })
     lv:OnChanged(function(r)
-        for i, t in ipairs(Playlist) do if t.title == r.Cells[1] then Music.index = i Music.time = 0 Music:Go(0) end end
+        for i, t in ipairs(Playlist) do if t.title == r.Cells[1] then Music.index = i; Music.time = 0; Music:Go(0) end end
     end)
     pl:AddLabel({ Text = "nothing real is playing, so this is the demo playlist. click a song. zzz.", Dim = true })
     Music:OnChange(function() lv:Select(Music.index, true) end)
@@ -874,7 +874,7 @@ do
     local gallery = { { "soft_boy_hours", 27 }, { "one_hp_hero", 137 }, { "uwu_sniper", 68 }, { "sleepy_sandwich", 107 } }
     local people, rows = {}, {}
     local function rebuild()
-        table.clear(people) table.clear(rows)
+        table.clear(people); table.clear(rows)
         for _, p in ipairs(Players:GetPlayers()) do
             local hum = p.Character and p.Character:FindFirstChildOfClass("Humanoid")
             local ping = p == LocalPlayer and math.floor(LocalPlayer:GetNetworkPing() * 1000) or -1
@@ -900,7 +900,7 @@ do
         OnCount = function() if count then count:Set(#people .. " of " .. #people .. " people") end end,
     })
     count = pg:AddStat(#people .. " of " .. #people .. " people", "undo everything", { Height = 19, LeftColor = "TextDim", RightColor = "TextOff" })
-    search:OnChanged(function(text) count:Set("undo everything") count.Left.Text = lv:Filter(text) .. " of " .. #people .. " people" end)
+    search:OnChanged(function(text) count:Set("undo everything"); count.Left.Text = lv:Filter(text) .. " of " .. #people .. " people" end)
 
     local pats = page:AddGroup("pats and boops", 1)
     local selected
@@ -960,8 +960,8 @@ do
     op:AddDropdown({ Text = "relationship", Options = { "meh", "besties", "rivals", "who?" } })
     op:AddTextbox({ Text = "notes" })
 
-    Players.PlayerAdded:Connect(function() rebuild() lv:SetRows(rows) end)
-    Players.PlayerRemoving:Connect(function() task.defer(function() rebuild() lv:SetRows(rows) end) end)
+    Players.PlayerAdded:Connect(function() rebuild(); lv:SetRows(rows) end)
+    Players.PlayerRemoving:Connect(function() task.defer(function() rebuild(); lv:SetRows(rows) end) end)
 end
 
 -- scripts
@@ -1014,8 +1014,8 @@ do
     dg:AddToggle({ Text = "Reload when changed, mrrp" })
     local function details()
         local s = scripts[picked]
-        det.Name:Set(s[1]) det.Author:Set(s[2]) det.Version:Set(s[5]) det.Size:Set(s[6])
-        det["Last run"]:Set(s[3] and "an hour ago" or "never") det.Status:Set(s[4])
+        det.Name:Set(s[1]); det.Author:Set(s[2]); det.Version:Set(s[5]); det.Size:Set(s[6])
+        det["Last run"]:Set(s[3] and "an hour ago" or "never"); det.Status:Set(s[4])
     end
     details()
     list:OnChanged(function(r) for i, s in ipairs(scripts) do if s[1] == r.Cells[1] then picked = i end end details() end)
@@ -1037,7 +1037,7 @@ do
     local cg = page:AddGroup("Console", 2)
     consoleList = cg:AddList({ Rows = consoleLines, Height = 170, Selectable = false, Columns = { { X = 0, XO = 8, W = 0, WO = 62, Mono = true }, { X = 0, XO = 76, W = 1, WO = -82 } } })
     cg:AddButtons({
-        { Text = "Clear", Callback = function() table.clear(consoleLines) consoleList:SetRows(consoleLines) end },
+        { Text = "Clear", Callback = function() table.clear(consoleLines); consoleList:SetRows(consoleLines) end },
         { Text = "Copy (mrrp)", Callback = function()
             local out = {}
             for _, l in ipairs(consoleLines) do table.insert(out, l.Cells[1] .. "  " .. l.Cells[2]) end
@@ -1122,7 +1122,7 @@ do
     local misc = page:AddGroup("misc", 1)
     misc:AddToggle({ Text = "show tooltips", Default = true, Callback = function(on) Library.Tooltips = on end })
     misc:AddToggle({ Text = "confirm scary buttons", Default = true, Callback = function(on) Library.ConfirmScary = on end })
-    misc:AddToggle({ Text = "save on exit" }):AddKeybind({ Default = Enum.KeyCode.F5, Hidden = true, Pressed = function() Library:SaveConfig("autosave") Library:Notify({ Title = "configs", Text = "saved to autosave" }) end })
+    misc:AddToggle({ Text = "save on exit" }):AddKeybind({ Default = Enum.KeyCode.F5, Hidden = true, Pressed = function() Library:SaveConfig("autosave"); Library:Notify({ Title = "configs", Text = "saved to autosave" }) end })
     misc:AddToggle({ Text = "rainbow mode (no)", Disabled = true })
     misc:AddDropdown({ Text = "on startup", Options = { "menu", "hidden" } })
     misc:AddSlider({ Text = "autosave every", Default = 5, Min = 1, Max = 60, Suffix = " min", Range = true })
@@ -1188,7 +1188,7 @@ do
     win:AddToggle({ Text = "snap to edges", Default = true })
     win:AddDropdown({ Text = "edge magnetism", Options = { "none", "a bit", "a lot" }, Default = "a bit" })
     win:AddSlider({ Text = "menu opacity", Default = 100, Min = 20, Suffix = "%", Callback = function(v) if Library.Open then Window.Root.GroupTransparency = 1 - v / 100 end end })
-    win:AddToggle({ Text = "title bar wiggle", Default = true, Callback = function(on) Window.Title.Visible = true Window.Title:SetAttribute("Still", not on) end })
+    win:AddToggle({ Text = "title bar wiggle", Default = true, Callback = function(on) Window.Title.Visible = true; Window.Title:SetAttribute("Still", not on) end })
     win:AddButton({ Text = "put the window back", Callback = function()
         local s = U.units(Window.Root.AbsoluteSize)
         Window.Root.AnchorPoint = Vector2.zero
@@ -1208,8 +1208,8 @@ do
     local themeName = th:AddTextbox({ Default = NAME .. "_theme" })
     th:AddButtons({
         { Text = "load", Callback = function() Library:LoadConfig("theme_" .. themeName.Value) end },
-        { Text = "save", Callback = function() Library:SaveConfig("theme_" .. themeName.Value) Library:Notify({ Title = "theme", Text = "saved " .. themeName.Value }) end },
-        { Text = "reset", Callback = function() Library:SetAccent(themes.Default) accent:Set(themes.Default, nil, true) end },
+        { Text = "save", Callback = function() Library:SaveConfig("theme_" .. themeName.Value); Library:Notify({ Title = "theme", Text = "saved " .. themeName.Value }) end },
+        { Text = "reset", Callback = function() Library:SetAccent(themes.Default); accent:Set(themes.Default, nil, true) end },
     })
     accent = th:AddColor({ Text = "accent", Default = Theme.Accent, Flag = "ThemeAccent", Callback = function(c) Library:SetAccent(c) end })
     for _, key in ipairs({ "Text", "TextDim", "Content", "Group", "Edge" }) do
@@ -1252,12 +1252,12 @@ do
     list = cfg:AddList({ Height = 120, Rows = {} })
     list:OnChanged(function(r) if r then name:Set(r[1]) end end)
     cfg:AddButtons({
-        { Text = "save", Callback = function() Library:SaveConfig(name.Value) refresh() Library:Notify({ Title = "configs", Text = "saved " .. name.Value }) end },
+        { Text = "save", Callback = function() Library:SaveConfig(name.Value); refresh(); Library:Notify({ Title = "configs", Text = "saved " .. name.Value }) end },
         { Text = "load", Callback = function()
             local ok = Library:LoadConfig(name.Value)
             Library:Notify({ Title = "configs", Text = ok and ("loaded " .. name.Value) or ("no config called " .. name.Value) })
         end },
-        { Text = "delete", Confirm = true, Callback = function() Library:DeleteConfig(name.Value) refresh() end },
+        { Text = "delete", Confirm = true, Callback = function() Library:DeleteConfig(name.Value); refresh() end },
     })
     cfg:AddButton({ Text = "refresh", Callback = refresh })
     refresh()
