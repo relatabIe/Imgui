@@ -177,7 +177,7 @@ local function makeEspPreview(parent)
         task.wait(0.3)
         silhouette()
     end)
-    LocalPlayer.CharacterAppearanceLoaded:Connect(function() task.wait(0.5) silhouette() end)
+    LocalPlayer.CharacterAppearanceLoaded:Connect(function() task.wait(0.5); silhouette() end)
 
     local esp = U.frame({ AnchorPoint = Vector2.new(0.5, 0.5), Position = view.Position, Size = UDim2.new(0, 70, 1, -40), ZIndex = 3, Parent = box })
     U.new("UIStroke", { Color = Color3.new(1, 1, 1), Thickness = 1, Parent = esp })
@@ -1018,7 +1018,7 @@ do
         det["Last run"]:Set(s[3] and "an hour ago" or "never"); det.Status:Set(s[4])
     end
     details()
-    list:OnChanged(function(r) for i, s in ipairs(scripts) do if s[1] == r.Cells[1] then picked = i end end details() end)
+    list:OnChanged(function(r) for i, s in ipairs(scripts) do if s[1] == r.Cells[1] then picked = i end end; details() end)
 
     local function setStatus(status, msg)
         local s = scripts[picked]
