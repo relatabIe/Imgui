@@ -791,7 +791,7 @@ do
         end)
     end)
 
-    local lastThumbVid
+    local lastThumbVid, lastIconName
     local function coverFor(t)
         if t.cover then return t.cover end
         if loudness() and game.GameId > 0 then return "rbxthumb://type=GameIcon&id=" .. game.GameId .. "&w=150&h=150" end
@@ -803,10 +803,12 @@ do
             title.Text = tostring(tr.title or "Unknown")
             artist.Text = tostring(tr.artist or "YouTube Music")
             statusLbl.Text = tostring(YM.uiState and YM.uiState.statusText or "idle")
-            if pauseIcon and pauseIcon.Parent then
+            local wantIcon = (YM.isPlaying and not YM.isPaused) and "pause" or "play"
+            if wantIcon ~= lastIconName and pauseIcon and pauseIcon.Parent then
+                lastIconName = wantIcon
                 local pb = pauseIcon.Parent
                 pauseIcon:Destroy()
-                pauseIcon = U.icon(pb, (YM.isPlaying and not YM.isPaused) and "pause" or "play", "TextDim")
+                pauseIcon = U.icon(pb, wantIcon, "TextDim")
             end
             if tr.videoId ~= lastThumbVid then
                 lastThumbVid = tr.videoId
