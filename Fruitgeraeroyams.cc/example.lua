@@ -702,11 +702,12 @@ end
 local Cards = {}
 local refreshNowPlaying
 do
+    local YM = Library.YTMusic
     local page = MusicTab:AddSubTab("Player", "note")
 
     local c = page:AddGroup("now playing", 2)
     Cards["now playing"] = c
-    local title, artist, fill, left, right, pauseIcon, cover
+    local title, artist, statusLbl, fill, left, right, pauseIcon, cover
     c:AddCustom(48, function(row)
         cover = U.new("ImageLabel", { Size = UDim2.fromOffset(46, 46), BackgroundColor3 = Theme.Group, ScaleType = Enum.ScaleType.Crop, Parent = row })
         U.paint(cover, "BackgroundColor3", "Group")
@@ -714,8 +715,9 @@ do
 
         local shade = U.frame({ Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0, ZIndex = 2, Parent = cover })
         U.new("UIGradient", { Rotation = 90, Transparency = NumberSequence.new(0.85, 0.35), Parent = shade })
-        title = U.label({ Font = Fonts.Bold, Position = UDim2.fromOffset(54, 6), Size = UDim2.new(1, -56, 0, 16), TextTruncate = Enum.TextTruncate.AtEnd, Parent = row }, "TextHi")
-        artist = U.label({ Position = UDim2.fromOffset(54, 23), Size = UDim2.new(1, -56, 0, 14), TextTruncate = Enum.TextTruncate.AtEnd, Parent = row }, "TextDim")
+        title = U.label({ Font = Fonts.Bold, Position = UDim2.fromOffset(54, 4), Size = UDim2.new(1, -56, 0, 16), TextTruncate = Enum.TextTruncate.AtEnd, Parent = row }, "TextHi")
+        artist = U.label({ Position = UDim2.fromOffset(54, 20), Size = UDim2.new(1, -56, 0, 14), TextTruncate = Enum.TextTruncate.AtEnd, Parent = row }, "TextDim")
+        statusLbl = U.label({ Position = UDim2.fromOffset(54, 34), Size = UDim2.new(1, -56, 0, 12), TextTruncate = Enum.TextTruncate.AtEnd, Parent = row }, "TextOff")
     end)
     c:AddCustom(18, function(row)
         local track = U.frame({ Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = Theme.Track, Parent = row })
@@ -742,46 +744,177 @@ do
             b.LayoutOrder = order
             return b, ic
         end
-        add("shuffle", function() Music.shuffle = not Music.shuffle; Library:Notify({ Title = "shuffle", Text = Music.shuffle and "on. chaos mode" or "off" }) end)
-        add("prev", function() Music:Go(-1) end)
+        add("shuffle", function()
+            if YM and #YM.queue > 0 then
+                YM.Settings.Shuffle = not YM.Settings.Shuffle
+                Library:Notify({ Title = "shuffle", Text = YM.Settings.Shuffle and "on" or "off" })
+            else
+                Music.shuffle = not Music.shuffle
+                Library:Notify({ Title = "shuffle", Text = Music.shuffle and "on. chaos mode" or "off" })
+            end
+        end)
+        add("prev", function()
+            if YM and #YM.queue > 0 then
+                task.spawn(YM.prevTrack)
+            else
+                Music:Go(-1)
+            end
+        end)
         local pb
         pb, pauseIcon = add("pause", function()
-            Music.playing = not Music.playing
-            pauseIcon:Destroy()
-            pauseIcon = U.icon(pb, Music.playing and "pause" or "play", "TextDim")
+            if YM and YM.currentTrack then
+                YM.togglePause()
+                pauseIcon:Destroy()
+                pauseIcon = U.icon(pb, (YM.isPlaying and not YM.isPaused) and "pause" or "play", "TextDim")
+            else
+                Music.playing = not Music.playing
+                pauseIcon:Destroy()
+                pauseIcon = U.icon(pb, Music.playing and "pause" or "play", "TextDim")
+            end
         end)
-        add("next", function() Music:Go(1) end)
-        add("loop", function() Music.loop = not Music.loop; Library:Notify({ Title = "repeat", Text = Music.loop and "this song forever" or "off" }) end)
+        add("next", function()
+            if YM and #YM.queue > 0 then
+                task.spawn(YM.nextTrack)
+            else
+                Music:Go(1)
+            end
+        end)
+        add("loop", function()
+            if YM and #YM.queue > 0 then
+                YM.Settings.LoopMode = YM.Settings.LoopMode == "Track" and "Off" or "Track"
+                if YM.sound then YM.sound.Looped = YM.Settings.LoopMode == "Track" end
+                Library:Notify({ Title = "repeat", Text = YM.Settings.LoopMode == "Track" and "track" or "off" })
+            else
+                Music.loop = not Music.loop
+                Library:Notify({ Title = "repeat", Text = Music.loop and "this song forever" or "off" })
+            end
+        end)
     end)
 
+    local lastThumbVid
     local function coverFor(t)
         if t.cover then return t.cover end
         if loudness() and game.GameId > 0 then return "rbxthumb://type=GameIcon&id=" .. game.GameId .. "&w=150&h=150" end
         return "rbxthumb://type=AvatarBust&id=" .. math.max(1, LocalPlayer.UserId) .. "&w=150&h=150"
     end
     refreshNowPlaying = function(changed)
+        if YM and YM.currentTrack then
+            local tr = YM.currentTrack
+            title.Text = tostring(tr.title or "Unknown")
+            artist.Text = tostring(tr.artist or "YouTube Music")
+            statusLbl.Text = tostring(YM.uiState and YM.uiState.statusText or "idle")
+            if pauseIcon and pauseIcon.Parent then
+                local pb = pauseIcon.Parent
+                pauseIcon:Destroy()
+                pauseIcon = U.icon(pb, (YM.isPlaying and not YM.isPaused) and "pause" or "play", "TextDim")
+            end
+            if tr.videoId ~= lastThumbVid then
+                lastThumbVid = tr.videoId
+                task.spawn(function()
+                    local img = YM.resolveThumb and YM.resolveThumb(tr)
+                    if img and YM.currentTrack == tr then
+                        cover.Image = img
+                    end
+                end)
+            end
+            if changed and Library.Flags.TrackToasts ~= false then
+                Library:Notify({ Title = "now playing", Text = title.Text .. " - " .. artist.Text })
+            end
+            return
+        end
         local t = Music:Track()
         title.Text, artist.Text = t.title, t.artist
+        statusLbl.Text = "demo"
         cover.Image = coverFor(t)
         if changed and Library.Flags.TrackToasts ~= false then Library:Notify({ Title = "now playing", Text = t.title .. " - " .. t.artist }) end
     end
     Music:OnChange(refreshNowPlaying)
     refreshNowPlaying(false)
     U.onRender(function()
+        if YM and YM.currentTrack and YM.sound then
+            local pos = YM.sound.TimePosition or 0
+            local len = YM.sound.TimeLength or 0
+            if len > 0 then
+                fill.Size = UDim2.fromScale(math.clamp(pos / len, 0, 1), 1)
+                left.Text, right.Text = clock(pos), clock(len)
+            else
+                fill.Size = UDim2.fromScale(0, 1)
+                left.Text = clock(pos)
+                right.Text = tostring(YM.currentTrack.duration or "0:00")
+            end
+            return
+        end
         local t = Music:Track()
         fill.Size = UDim2.fromScale(math.clamp(Music.time / t.length, 0, 1), 1)
         left.Text, right.Text = clock(Music.time), clock(t.length)
     end)
 
-    local pl = page:AddGroup("playlist", 1)
+    local searchGrp = page:AddGroup("youtube music search", 1)
+    local searchResults = {}
+    local searchLv
+    local searchStatus = searchGrp:AddLabel({ Text = "type a song or artist to search", Dim = true })
+    local searchBox
+    local function runSearch()
+        if not YM then return end
+        local q = searchBox.Value
+        if q == "" then return end
+        searchStatus:Set("searching...")
+        task.spawn(function()
+            local res, err = YM.search(q, YM.Settings.SearchFilter)
+            if not res then
+                searchStatus:Set("error: " .. tostring(err))
+                return
+            end
+            searchResults = res
+            local sRows = {}
+            for _, item in ipairs(res) do
+                table.insert(sRows, { Cells = { tostring(item.title or "?"), tostring(item.duration or "") }, Colors = { "TextOff", "TextDim" } })
+            end
+            searchLv:SetRows(sRows)
+            searchStatus:Set(#res .. " results (click to play)")
+        end)
+    end
+    searchBox = searchGrp:AddTextbox({ Icon = "search", Placeholder = "search youtube music...", OnEnter = runSearch })
+    searchGrp:AddButton({ Text = "search", Accent = true, Callback = runSearch })
+    searchLv = searchGrp:AddList({ Rows = {}, Height = 96 })
+    searchLv:OnChanged(function(r)
+        for _, item in ipairs(searchResults) do
+            if item.title == r.Cells[1] then
+                task.spawn(function() YM.enqueue(item, true) end)
+                break
+            end
+        end
+    end)
+
+    local pl = page:AddGroup("queue / playlist", 1)
     local rows = {}
     for _, t in ipairs(Playlist) do table.insert(rows, { Cells = { t.title, clock(t.length) }, Colors = { "TextOff", "TextOff" } }) end
     local lv = pl:AddList({ Rows = rows, Height = 66, Default = 1 })
+    local function refreshQueueList()
+        if YM and #YM.queue > 0 then
+            local qRows = {}
+            for _, t in ipairs(YM.queue) do
+                table.insert(qRows, { Cells = { tostring(t.title or "?"), tostring(t.duration or "") }, Colors = { "TextOff", "TextDim" } })
+            end
+            lv:SetRows(qRows)
+            if YM.queueIndex > 0 then lv:Select(YM.queueIndex, true) end
+        end
+    end
     lv:OnChanged(function(r)
+        if YM and #YM.queue > 0 then
+            for i, t in ipairs(YM.queue) do
+                if t.title == r.Cells[1] then
+                    YM.queueIndex = i
+                    task.spawn(YM.playTrack, t)
+                    return
+                end
+            end
+        end
         for i, t in ipairs(Playlist) do if t.title == r.Cells[1] then Music.index = i; Music.time = 0; Music:Go(0) end end
     end)
-    pl:AddLabel({ Text = "nothing real is playing, so this is the demo playlist. click a song. zzz.", Dim = true })
-    Music:OnChange(function() lv:Select(Music.index, true) end)
+    Music:OnChange(function()
+        if not (YM and #YM.queue > 0) then lv:Select(Music.index, true) end
+    end)
 
     local vis = MusicTab:AddSubTab("Visualizer", "bars")
     local v = vis:AddGroup("visualizer", 1)
@@ -797,68 +930,131 @@ do
     tune:AddSlider({ Text = "bass boost", Default = 0, Suffix = "%", Callback = function(n) Spectrum.Bass = n / 100 end })
     tune:AddToggle({ Text = "peak caps", Default = true, Callback = function(on) Spectrum.Peaks = on end })
     tune:AddToggle({ Text = "mirror sides", Callback = function(on) Spectrum.Mirror = on end })
-    tune:AddLabel({ Text = "the bars follow any sound playing in the game. with nothing playing it is a made up spectrum that keeps the beat.", Dim = true })
+    tune:AddLabel({ Text = "the bars follow any sound playing in the game including youtube music.", Dim = true })
 
     local ly = MusicTab:AddSubTab("Lyrics", "quote")
     local lg = ly:AddGroup("lyrics", 1)
     local lyricText
     Cards.lyrics = lg
     lg:AddCustom(162, function(row)
-        lyricText = U.label({ Text = "fetching the lyrics...", Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, Parent = row }, "TextDim")
+        lyricText = U.label({ Text = "play a youtube music track to fetch lyrics", Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, Parent = row }, "TextDim")
     end)
     lg:InCard(106)
     lg:AddDropdown({ Text = "look", Options = { "scroll", "karaoke", "one line" } })
     lg:InCard(false)
-    lg:AddSlider({ Text = "offset", Default = 0, Min = -5, Max = 5, Decimals = 1, Buttons = true, Step = 0.1, Format = function(n) return string.format("%+.1fs", n) end })
+    local lyricOffset = 0
+    lg:AddSlider({ Text = "offset", Default = 0, Min = -5, Max = 5, Decimals = 1, Buttons = true, Step = 0.1, Format = function(n) return string.format("%+.1fs", n) end, Callback = function(n) lyricOffset = n end })
     lg:InCard(false)
     local about = ly:AddGroup("about these lyrics", 2)
-    local state = about:AddStat("state", "loading")
-    about:AddStat("lines", "0")
-    about:AddStat("sung now", "0 / 0")
-    about:AddStat("timing", "spread evenly")
-    about:AddLabel({ Text = "click a line to jump there when the lyrics are timed. if they run early or late, nudge the offset", Dim = true })
-    about:AddLabel({ Text = "the demo songs have no lyrics. nothing gets fetched from the internet.", Dim = true })
-    task.delay(2.5, function()
-        lyricText.Text = "no lyrics found, sing it yourself nya"
-        state:Set("not found")
+    local lState = about:AddStat("state", "idle")
+    local lLinesStat = about:AddStat("lines", "0")
+    local lSungStat = about:AddStat("sung now", "0 / 0")
+    local lTimingStat = about:AddStat("timing", "none")
+
+    local currentLyrics, lastLyricsVid
+    local function loadLyricsForTrack(tr)
+        if not (YM and tr and tr.videoId) then return end
+        if tr.videoId == lastLyricsVid then return end
+        lastLyricsVid = tr.videoId
+        currentLyrics = nil
+        lyricText.Text = "fetching lyrics..."
+        lState:Set("loading")
+        task.spawn(function()
+            local res, err = YM.get_lyrics(tr.videoId)
+            if YM.currentTrack ~= tr then return end
+            if not res or not res.lines or #res.lines == 0 then
+                lyricText.Text = err or "lyrics unavailable"
+                lState:Set("not found")
+                lLinesStat:Set("0")
+                lSungStat:Set("0 / 0")
+                lTimingStat:Set("none")
+                return
+            end
+            currentLyrics = res
+            lState:Set("loaded")
+            lLinesStat:Set(tostring(#res.lines))
+            lTimingStat:Set(res.hasTimestamps and "synced" or "untimed")
+            if not res.hasTimestamps then
+                local buf = {}
+                for i = 1, math.min(#res.lines, 12) do
+                    table.insert(buf, res.lines[i].text)
+                end
+                lyricText.Text = table.concat(buf, "\n")
+                lSungStat:Set("0 / " .. #res.lines)
+            end
+        end)
+    end
+    U.onRender(function()
+        if not (currentLyrics and currentLyrics.hasTimestamps and YM and YM.sound) then return end
+        local ms = ((YM.sound.TimePosition or 0) + lyricOffset) * 1000
+        local lines = currentLyrics.lines
+        local active = 1
+        for i = 1, #lines do
+            if (lines[i].startMs or 0) <= ms then
+                active = i
+            else
+                break
+            end
+        end
+        local prevLine = lines[active - 1] and lines[active - 1].text or ""
+        local curLine = lines[active] and lines[active].text or ""
+        local nextLine = lines[active + 1] and lines[active + 1].text or ""
+        lyricText.Text = prevLine .. "\n\n" .. curLine .. "\n\n" .. nextLine
+        lSungStat:Set(active .. " / " .. #lines)
     end)
 
+    if YM and YM.onChange then
+        YM.onChange(function(kind)
+            if kind == "queue" then refreshQueueList() end
+            refreshNowPlaying(kind == "queue")
+            if YM.currentTrack then loadLyricsForTrack(YM.currentTrack) end
+        end)
+    end
+
     local src = MusicTab:AddSubTab("Source", "plug")
-    local pf = src:AddGroup("play from", 1)
-    pf:AddDropdown({ Text = "player", Options = { "Auto", "SoundService", "Demo" } })
-    pf:AddToggle({ Text = "follow game sounds", Default = true, Info = "picks up any Sound that is playing in the game" })
-    pf:AddDropdown({ Text = "audio capture", Options = { "loudest sound", "music only", "off" } })
+    local pf = src:AddGroup("youtube music", 1)
+    pf:AddSlider({ Text = "volume", Default = 80, Suffix = "%", Callback = function(v) if YM then YM.setVolume(v) end end })
+    pf:AddDropdown({ Text = "search filter", Options = { "Songs", "Videos", "Albums" }, Callback = function(o) if YM then YM.Settings.SearchFilter = o end end })
+    pf:AddDropdown({ Text = "loop mode", Options = { "Off", "Track", "Queue" }, Callback = function(o)
+        if YM then
+            YM.Settings.LoopMode = o
+            if YM.sound then YM.sound.Looped = o == "Track" end
+        end
+    end })
+    pf:AddToggle({ Text = "auto radio", Default = true, Callback = function(on) if YM then YM.Settings.AutoRadio = on end end })
     pf:AddToggle({ Text = "track change toasts", Default = true, Flag = "TrackToasts" })
+    pf:AddTextbox({ Text = "proxy url", Placeholder = "optional audio proxy...", Callback = function(v) if YM then YM.Settings.ProxyUrl = v end end })
+    pf:AddButton({ Text = "stop playback", Callback = function() if YM then YM.stop() end end })
+
     local dp = src:AddGroup("demo playlist", 1)
     dp:AddDropdown({ Text = "demo track", Options = { Playlist[1].title }, Disabled = true })
     dp:AddSlider({ Text = "demo spectrum energy", Default = 80, Suffix = "%", Callback = function(n) Spectrum.Energy = n / 100 end })
-    dp:AddLabel({ Text = "the demo wakes up when nothing in the game is playing.", Dim = true })
 
     local det = src:AddGroup("what is detected", 2)
     local following = det:AddLabel({ Text = "following the demo" })
     local player = det:AddStat("player", "demo")
     det:AddStat("session", "this server")
     local capture = det:AddStat("audio capture", "no sound playing")
-    det:AddStat("lyrics", "not found")
-    det:AddStat("cover", "none")
+    local detLyrics = det:AddStat("lyrics", "not found")
+    local detCover = det:AddStat("cover", "none")
     task.spawn(function()
         while not Library.Unloaded do
             local l = loudness()
-            following:Set(l and "following a game sound" or "following the demo")
-            player:Set(l and "SoundService" or "demo")
+            if YM and YM.currentTrack then
+                following:Set("youtube music: " .. tostring(YM.uiState and YM.uiState.statusText or "idle"))
+                player:Set("YouTube Music")
+                detCover:Set(YM.currentTrack.thumbUrl and "loaded" or "none")
+                detLyrics:Set(currentLyrics and (currentLyrics.hasTimestamps and "synced" or "loaded") or "none")
+            else
+                following:Set(l and "following a game sound" or "following the demo")
+                player:Set(l and "SoundService" or "demo")
+                detCover:Set("none")
+                detLyrics:Set("not found")
+            end
             capture:Set(l and ("yes, " .. math.floor(l * 100) .. "% loud") or "no sound playing")
             task.wait(1)
         end
     end)
-    local wh = src:AddGroup("what plays where", 2)
-    for _, line in ipairs({
-        "Sounds in the game: the bars follow how loud they are. the track name stays on the demo.",
-        "Nothing playing: the demo playlist runs with a made up spectrum that keeps the beat.",
-        "Your own music app: roblox cannot hear it, so the demo stays on.",
-        "Lyrics and covers only exist for the demo tracks, nothing is fetched.",
-    }) do
-        wh:AddLabel({ Text = line })
-    end
 end
 
 -- players (real list + demo filler)
