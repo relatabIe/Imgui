@@ -17,7 +17,7 @@ local LocalPlayer = Players.LocalPlayer
 local Camera = workspace.CurrentCamera
 local NAME = "yari"
 
-local Window = Library:CreateWindow({ Title = "example", Subtitle = "v2", User = NAME })
+local Window = Library:CreateWindow({ Title = "example", Subtitle = "v3", User = NAME })
 Library:SetWatermarkUser(NAME)
 
 local overlay = Instance.new("ScreenGui")
