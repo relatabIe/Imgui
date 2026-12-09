@@ -57,6 +57,10 @@ local Theme = {
     Shadow   = rgb(27, 26, 23),
     Ruled    = rgb(219, 229, 241),
     Tape     = rgb(236, 220, 170),
+    Washi1   = rgb(255, 163, 194),
+    Washi2   = rgb(159, 216, 255),
+    Clip     = rgb(132, 138, 150),
+    Stain    = rgb(176, 132, 90),
     NoteInk  = rgb(27, 26, 23),
     Good     = rgb(183, 240, 160),
     Warn     = rgb(255, 192, 120),
@@ -441,13 +445,57 @@ local function shadowed(parent, props, offset, faceKey)
     return wrap, face, sh
 end
 
-local function tape(parent, x, y, w, rot, z)
+local STRIPES
+do
+    local kp = {}
+    for i = 0, 12 do
+        local v = i % 2 == 0 and 1 or 0.84
+        table.insert(kp, ColorSequenceKeypoint.new(i / 12, Color3.new(v, v, v)))
+    end
+    STRIPES = ColorSequence.new(kp)
+end
+
+local TAPES = { "Tape", "Washi1", "Tape", "Washi2" }
+
+local function tape(parent, x, y, w, rot, z, kind)
+    kind = kind or TAPES[math.floor((wobble(1) + 1) * 2) % #TAPES + 1]
     local t = frame({
         AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(x, wobble(10), 0, y), Size = UDim2.fromOffset(w or 64, 18),
-        Rotation = rot or wobble(4), BackgroundColor3 = Theme.Tape, BackgroundTransparency = 0.2, ZIndex = z or 8, Parent = parent,
+        Rotation = rot or wobble(4), BackgroundColor3 = Theme[kind], BackgroundTransparency = 0.2, ZIndex = z or 8, Parent = parent,
     })
-    paint(t, "BackgroundColor3", "Tape")
+    paint(t, "BackgroundColor3", kind)
+    if kind ~= "Tape" then new("UIGradient", { Color = STRIPES, Rotation = 35, Parent = t }) end
     return t
+end
+
+local function paperclip(parent, pos, rot, z)
+    local c = frame({ Position = pos, Size = UDim2.fromOffset(13, 34), Rotation = rot or wobble(10), ZIndex = z or 8, Parent = parent })
+    corner(c, FULL)
+    stroke(c, "Clip", 2)
+    local inner = frame({ Position = UDim2.fromOffset(3, 7), Size = UDim2.fromOffset(7, 23), ZIndex = z or 8, Parent = c })
+    corner(inner, FULL)
+    stroke(inner, "Clip", 2)
+    return c
+end
+
+local function marker(swipe)
+    local pass = frame({
+        Position = UDim2.new(0.05, 0, 0, -4), Size = UDim2.new(0.88, 0, 0, 7), BackgroundColor3 = Theme.Mark,
+        BackgroundTransparency = 0.35, Rotation = 1.2, ZIndex = swipe.ZIndex, Parent = swipe,
+    })
+    paint(pass, "BackgroundColor3", "Mark")
+    corner(pass, 3)
+    return pass
+end
+
+local function penLoop(circle)
+    local over = frame({
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 3, 0.5, -1), Size = UDim2.new(1, -2, 1, 3),
+        Rotation = 7, ZIndex = circle.ZIndex, Parent = circle,
+    })
+    corner(over, FULL)
+    local st = stroke(over, "Pen", 1.5, 0.45)
+    return over, st
 end
 
 -- popups
@@ -819,6 +867,12 @@ function Library:CreateWindow(o)
     local grid = frame({ Size = UDim2.fromScale(1, 1), Parent = paper })
     for i = 1, 90 do line(grid, "Grid", { Position = UDim2.fromOffset(i * 18, 0), Size = UDim2.new(0, 1, 1, 0) }) end
     for i = 1, 56 do line(grid, "Grid", { Position = UDim2.fromOffset(0, i * 18), Size = UDim2.new(1, 0, 0, 1) }) end
+    local stain = frame({ AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -46, 1, -18), Size = UDim2.fromOffset(92, 88), Rotation = 14, ZIndex = 2, Parent = paper })
+    corner(stain, FULL)
+    stroke(stain, "Stain", 4, 0.72)
+    local stain2 = frame({ AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -40, 1, -14), Size = UDim2.fromOffset(84, 86), Rotation = -20, ZIndex = 2, Parent = paper })
+    corner(stain2, FULL)
+    stroke(stain2, "Stain", 1.5, 0.8)
 
     -- header
     local top = frame({ Size = UDim2.new(1, 0, 0, HEAD), ZIndex = 3, Parent = paper })
@@ -835,6 +889,7 @@ function Library:CreateWindow(o)
         AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, -6, 1, -5), Size = UDim2.fromOffset(0, 16), Rotation = -2, ZIndex = 4,
     })
     corner(swipe, 3)
+    marker(swipe)
     local title = text({ Size = UDim2.fromScale(1, 1), Text = "", FontFace = Fonts.Marker, TextSize = TITLE_SIZE, ZIndex = 5, Parent = titleHolder })
     paint(title, "TextColor3", "Ink")
     w._title, w._swipe, w._titleHolder = title, swipe, titleHolder
@@ -868,6 +923,7 @@ function Library:CreateWindow(o)
         end
         return w.User
     end, "below")
+    tape(pol, 0.5, 1, 34, wobble(10), 10, "Tape")
     w._polName = polName
     table.insert(w._noDrag, pol)
 
@@ -1045,6 +1101,15 @@ function Window:AddPage(o)
     local wrap, face = shadowed(self.Notes, { Position = pos, Size = UDim2.fromOffset(NOTE_W, NOTE_H), Rotation = wobble(2.2) }, 2, color)
     corner(face, 3)
     stroke(face, "NoteInk", 2)
+    new("UIGradient", {
+        Rotation = 90,
+        Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)),
+            ColorSequenceKeypoint.new(0.55, Color3.new(1, 1, 1)),
+            ColorSequenceKeypoint.new(1, Color3.fromRGB(222, 222, 222)),
+        }),
+        Parent = face,
+    })
     local lbl = text({ Position = UDim2.fromOffset(9, 0), Size = UDim2.new(1, -12, 1, 0), Text = p.Name:lower(), TextSize = 18, TextColor3 = Theme.NoteInk, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 3, Parent = face })
     paint(lbl, "TextColor3", "NoteInk")
     local hit = button({ Size = UDim2.fromScale(1, 1), ZIndex = 5, Parent = wrap })
@@ -1065,6 +1130,8 @@ function Window:AddPage(o)
     local circle = frame({ AnchorPoint = Vector2.new(0.5, 0.5), Rotation = -4, Visible = false, ZIndex = 6, Parent = subs })
     corner(circle, FULL)
     p._circleStroke = stroke(circle, "Pen", 2)
+    local _, loop = penLoop(circle)
+    p._loopStroke = loop
     p.Subs, p.Circle, p._subX = subs, circle, 0
     table.insert(self._noDrag, subs)
     return p
@@ -1215,8 +1282,10 @@ function Page:_moveCircle(instant)
             c.Size = UDim2.fromOffset(t._w + 44, 44)
             c.Rotation = -18
             st.Transparency = 1
+            self._loopStroke.Transparency = 1
             tween(c, { Size = size, Rotation = -4 }, Motion.Slow, Enum.EasingStyle.Back)
             tween(st, { Transparency = 0 }, Motion.Base)
+            tween(self._loopStroke, { Transparency = 0.45 }, Motion.Slow)
         else
             c.Size = size
         end
@@ -1292,7 +1361,11 @@ function Tab:AddCard(o)
     list(face, false, 0)
     local w = self.Window
     cardShadow(face, sh, function() return totalScale(w) end)
-    tape(body, 0.5, 1, 66, wobble(5), 5)
+    if #self.Cards % 3 == 0 then
+        paperclip(body, UDim2.new(1, -42, 0, -12), 8 + wobble(6), 6)
+    else
+        tape(body, 0.5, 1, 66, wobble(5), 5)
+    end
     c.Frame, c.Body, c.Panel = outer, body, face
 
     local head = frame({ Size = UDim2.new(1, 0, 0, o.Description and 50 or 34), LayoutOrder = 0, Parent = face })
@@ -1623,8 +1696,15 @@ function Container:AddToggle(flag, o)
         Library:_bindsChanged()
     end
     hit.MouseButton1Click:Connect(function() e:Set(not e.Value) end)
-    hit.MouseEnter:Connect(function() sw.hover(true) end)
-    hit.MouseLeave:Connect(function() sw.hover(false) end)
+    local ly = lbl.Position.Y.Offset
+    hit.MouseEnter:Connect(function()
+        sw.hover(true)
+        tween(lbl, { Position = UDim2.fromOffset(CHECK_X + 3, ly) }, Motion.Fast)
+    end)
+    hit.MouseLeave:Connect(function()
+        sw.hover(false)
+        tween(lbl, { Position = UDim2.fromOffset(CHECK_X, ly) }, Motion.Fast)
+    end)
     return init(e, o.Default or false)
 end
 
@@ -1687,6 +1767,9 @@ local function sliderBase(c, kind, flag, o)
     local fill = frame({ AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.new(0, 0, 0, 12), BackgroundColor3 = Theme.Mark, ZIndex = 2, Parent = track })
     paint(fill, "BackgroundColor3", "Mark")
     corner(fill, 2)
+    for i = 0, 4 do
+        line(row, "Faint", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(i / 4, 8 - 4 * i, 0, trackY + 8), Size = UDim2.fromOffset(2, i % 2 == 0 and 5 or 3), ZIndex = 1 })
+    end
     local k1 = pin(track)
     local k2 = range and pin(track) or nil
     local hit = button({ Position = UDim2.new(0, 0, 0, trackY - 11), Size = UDim2.new(1, 0, 0, 22), ZIndex = 5, Parent = row })
@@ -2051,6 +2134,7 @@ function Container:AddSegment(flag, o)
     local circle = frame({ AnchorPoint = Vector2.new(0.5, 0.5), Rotation = -3, ZIndex = 3, Parent = seg })
     corner(circle, FULL)
     stroke(circle, "Pen", 2)
+    penLoop(circle)
     local btns, x = {}, 4
     for i, v in ipairs(values) do
         local str = tostring(v):lower()
@@ -3243,12 +3327,13 @@ function Window:PlayIntro(str)
     for i = 1, 19 do line(sheet, "Grid", { Position = UDim2.fromOffset(i * 18, 0), Size = UDim2.new(0, 1, 1, 0), ZIndex = 301 }) end
     for i = 1, 11 do line(sheet, "Grid", { Position = UDim2.fromOffset(0, i * 18), Size = UDim2.new(1, 0, 0, 1), ZIndex = 301 }) end
 
-    local tapes = { tape(holder, 0.14, 6, 64, -30, 310), tape(holder, 0.86, 6, 64, 26, 310) }
+    local tapes = { tape(holder, 0.14, 6, 64, -30, 310, "Washi1"), tape(holder, 0.86, 6, 64, 26, 310, "Tape") }
     for _, t in ipairs(tapes) do t.Visible = false end
 
     local tw = measure(name, 46, Fonts.Marker).X
     local swipe = line(sheet, "Mark", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0.5, -tw / 2 - 10, 0, 98), Size = UDim2.fromOffset(0, 20), Rotation = -2, ZIndex = 302 })
     corner(swipe, 3)
+    marker(swipe)
     local title = text({ Position = UDim2.fromOffset(0, 50), Size = UDim2.new(1, 0, 0, 60), Text = name, FontFace = Fonts.Marker, TextSize = 46, TextXAlignment = Enum.TextXAlignment.Center, MaxVisibleGraphemes = 0, ZIndex = 303, Parent = sheet })
     paint(title, "TextColor3", "Ink")
     local by = text({ Position = UDim2.fromOffset(0, 128), Size = UDim2.new(1, 0, 0, 26), Text = "by " .. tostring(w.User), FontFace = Fonts.Note, TextSize = 19, TextXAlignment = Enum.TextXAlignment.Center, TextTransparency = 1, Rotation = -10, ZIndex = 303, Parent = sheet })
