@@ -4,7 +4,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local TeleportService  = game:GetService("TeleportService")
 
-local LIB_URL = "https://raw.githubusercontent.com/relatabIe/Imguis-ported-to-lua/main/Idk/lib.lua"
+local LIB_URL = "https://raw.githubusercontent.com/relatabIe/Imguis-ported-to-lua/main/Scrapbook/lib.lua"
 local Library
 if isfile and readfile and isfile("scrapbook/lib.lua") then
     Library = loadstring(readfile("scrapbook/lib.lua"))()
